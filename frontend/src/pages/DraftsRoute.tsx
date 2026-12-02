@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useAuth } from '../auth/AuthContext'
-import { createHttpDraftsGateway, isDraftsApiEnabled } from '../api/drafts'
+import { isDraftsApiEnabled } from '../api/draftsApiMode'
+import { createHttpDraftsGateway } from '../api/httpDraftsGateway'
 import { createLocalDraftsGateway } from '../api/localDraftsGateway'
 import DraftsPage from './DraftsPage'
 

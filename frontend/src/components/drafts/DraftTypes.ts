@@ -24,15 +24,13 @@ export function labTypeLabel(type: LabType): string {
   return LAB_TYPES.find(labType => labType.value === type)?.label ?? type
 }
 
-// LAB-04: nacrt, objavljena, arhivirana; InReview je stanje nacrta predatog na pregled.
-// Nazivi treba da prate DraftStatus iz authoring modula.
-export type DraftStatus = 'Draft' | 'InReview' | 'Published' | 'Archived'
+// Stanja radne kopije prate DraftStatus iz authoring modula: Draft i InReview.
+// Objavljeno i arhivirano stanje pripada reviziji (REV-01), a ne nacrtu.
+export type DraftStatus = 'Draft' | 'InReview'
 
 const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
   Draft: 'Nacrt',
   InReview: 'Na pregledu',
-  Published: 'Objavljena',
-  Archived: 'Arhivirana',
 }
 
 export function draftStatusLabel(status: DraftStatus): string {

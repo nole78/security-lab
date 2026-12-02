@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import DraftsPage from '../pages/DraftsPage'
-import { DraftsApiError } from '../api/drafts'
+import { fail, succeed } from '../api/draftsResult'
+import type { DraftsResult } from '../api/draftsResult'
 import type { CreateDraftData, Draft } from '../components/drafts/DraftTypes'
 
 afterEach(() => {
@@ -17,11 +18,11 @@ function fakeGateway(initial: Draft[] = []) {
   let stored = [...initial]
   return {
     persistsOnServer: true,
-    list: vi.fn(async () => stored.map(item => ({ ...item }))),
+    list: vi.fn(async () => succeed(stored.map(item => ({ ...item })))),
     create: vi.fn(async (data: CreateDraftData) => {
       const created: Draft = { ...data, id: `server-${stored.length + 1}`, status: 'Draft' }
       stored = [...stored, created]
-      return created
+      return succeed(created)
     }),
   }
 }
@@ -56,12 +57,13 @@ describe('AUT-01 DraftsPage', () => {
   it('prikazuje nacrte koje vrati server', async () => {
     const gateway = await renderLoaded(fakeGateway([
       draft('1', 'Pristup nastavnika'),
-      draft('2', 'Pregled događaja', { type: 'LogAnalysis' }),
+      draft('2', 'Pregled događaja', { type: 'LogAnalysis', status: 'InReview' }),
     ]))
 
     expect(screen.getByText('Pristup nastavnika')).not.toBeNull()
     expect(screen.getByText('Pregled događaja')).not.toBeNull()
     expect(screen.getByText('Analiza logova')).not.toBeNull()
+    expect(screen.getByText('Na pregledu')).not.toBeNull()
     expect(gateway.list).toHaveBeenCalledTimes(1)
   })
 
@@ -105,7 +107,7 @@ describe('AUT-01 DraftsPage', () => {
     [422, 'Podaci nacrta nisu prošli proveru. Proverite naziv, cilj i tip laboratorije.'],
   ])('greška servera %s se prikazuje, a uneti podaci ostaju u formi', async (status, message) => {
     const gateway = await renderLoaded()
-    gateway.create.mockRejectedValue(new DraftsApiError(status, message))
+    gateway.create.mockResolvedValue(fail({ status, message }))
 
     fillTitle('Moj nacrt', 'Moj cilj')
     await submitForm()
@@ -118,22 +120,24 @@ describe('AUT-01 DraftsPage', () => {
     expect(screen.queryByText('Moj nacrt', { selector: 'td' })).toBeNull()
   })
 
-  it('nepoznata greška prikazuje opštu poruku bez tehničkih detalja', async () => {
+  it('greška se briše kada korisnik ponovo pokuša i uspe', async () => {
     const gateway = await renderLoaded()
-    gateway.create.mockRejectedValue(new Error('private stack trace'))
+    gateway.create.mockResolvedValueOnce(fail({ status: 403, message: 'Nemate pravo da radite sa nacrtima zadataka.' }))
 
     fillTitle('Moj nacrt')
     await submitForm()
+    expect(await screen.findByRole('alert')).not.toBeNull()
 
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toBe('Zahtev za nacrte nije uspeo. Pokušajte ponovo.')
-    expect(alert.textContent).not.toMatch(/private/)
+    await submitForm()
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Novi nacrt zadatka' })).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('tokom slanja dugme je onemogućeno, pa dupli klik ne pravi dupli nacrt', async () => {
     const gateway = await renderLoaded()
-    let finish!: (created: Draft) => void
-    gateway.create.mockImplementation(() => new Promise<Draft>(resolve => { finish = resolve }))
+    let finish!: (result: DraftsResult<Draft>) => void
+    gateway.create.mockImplementation(() => new Promise<DraftsResult<Draft>>(resolve => { finish = resolve }))
 
     fillTitle('Moj nacrt')
     await submitForm()
@@ -144,7 +148,7 @@ describe('AUT-01 DraftsPage', () => {
     expect(gateway.create).toHaveBeenCalledTimes(1)
 
     await act(async () => {
-      finish(draft('server-1', 'Moj nacrt'))
+      finish(succeed(draft('server-1', 'Moj nacrt')))
     })
 
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Novi nacrt zadatka' })).toBeNull())
@@ -154,8 +158,8 @@ describe('AUT-01 DraftsPage', () => {
   it('greška pri učitavanju liste se prikazuje i može da se ponovi', async () => {
     const gateway = fakeGateway()
     gateway.list
-      .mockRejectedValueOnce(new DraftsApiError(503, 'Nacrti trenutno nisu dostupni. Pokušajte ponovo.'))
-      .mockResolvedValue([draft('1', 'Posle ponovnog pokušaja')])
+      .mockResolvedValueOnce(fail({ status: 503, message: 'Nacrti trenutno nisu dostupni. Pokušajte ponovo.' }))
+      .mockResolvedValue(succeed([draft('1', 'Posle ponovnog pokušaja')]))
 
     render(<DraftsPage gateway={gateway} />)
 

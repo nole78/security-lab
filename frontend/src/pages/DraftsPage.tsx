@@ -5,7 +5,7 @@ import DraftList from '../components/drafts/DraftList'
 import { useDrafts } from '../components/drafts/useDrafts'
 import { labTypeLabel } from '../components/drafts/DraftTypes'
 import type { CreateDraftData } from '../components/drafts/DraftTypes'
-import type { DraftsGateway } from '../api/drafts'
+import type { DraftsGateway } from '../api/draftsGateway'
 
 type Props = {
   gateway: DraftsGateway

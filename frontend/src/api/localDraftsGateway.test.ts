@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLocalDraftsGateway } from './localDraftsGateway'
+import type { Draft } from '../components/drafts/DraftTypes'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -13,6 +14,11 @@ function stubBrowserApis() {
   return fetchSpy
 }
 
+async function listed(gateway: ReturnType<typeof createLocalDraftsGateway>): Promise<Draft[]> {
+  const result = await gateway.list()
+  return result.ok ? result.value : []
+}
+
 describe('AUT-01 demo gateway', () => {
   it('kaže da se nacrti ne čuvaju na serveru', () => {
     expect(createLocalDraftsGateway().persistsOnServer).toBe(false)
@@ -24,8 +30,9 @@ describe('AUT-01 demo gateway', () => {
 
     const created = await gateway.create({ title: 'Prvi', goal: 'Cilj', type: 'LogAnalysis' })
 
-    expect(created).toEqual({ id: 'local-1', title: 'Prvi', goal: 'Cilj', type: 'LogAnalysis', status: 'Draft' })
-    expect(await gateway.list()).toEqual([created])
+    const expected = { id: 'local-1', title: 'Prvi', goal: 'Cilj', type: 'LogAnalysis', status: 'Draft' }
+    expect(created).toEqual({ ok: true, value: expected })
+    expect(await listed(gateway)).toEqual([expected])
   })
 
   it('izmena vraćenih objekata ne menja stanje gateway-a', async () => {
@@ -33,10 +40,10 @@ describe('AUT-01 demo gateway', () => {
     const gateway = createLocalDraftsGateway()
     const created = await gateway.create({ title: 'Prvi', goal: '', type: 'AccessControl' })
 
-    created.title = 'Izmenjeno'
-    ;(await gateway.list())[0].title = 'Izmenjeno'
+    if (created.ok) created.value.title = 'Izmenjeno'
+    ;(await listed(gateway))[0].title = 'Izmenjeno'
 
-    expect((await gateway.list())[0].title).toBe('Prvi')
+    expect((await listed(gateway))[0].title).toBe('Prvi')
   })
 
   it('ne šalje nijedan zahtev serveru', async () => {
