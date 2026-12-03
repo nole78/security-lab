@@ -73,6 +73,7 @@ Završne izmene (PR #370 za IDN-08 i PR #372 za IDN-01, oba spojena merge commit
 | 400 | `{ error: "invalid_input", errors[], correlationId }` | Nevalidan email ili lozinka |
 | 401 / 403 | problem details sa `correlationId` | Pozivalac nije prijavljen / nije administrator |
 | 409 | `{ error: "identifier_taken", correlationId }` | Email već postoji (i kad se razlikuje samo po velikim slovima ili razmaku) |
+| 429 | `{ code: "rate_limited", message }` i zaglavlje `Retry-After` | SEC-04: previše zahteva za kreiranje naloga sa iste adrese (politika `identity-account-create`, podrazumevano 20 / 60 s, `RateLimiting__AccountCreate__*`); zahtev ne stiže do servisa, forma prikazuje koliko sekundi treba sačekati |
 | 503 | Odgovor o nedostupnosti sa `correlationId` kada je dostupan | Kreiranje nije potvrđeno; kod prekida tokom commit-a ishod može biti nepoznat |
 
 #### Audit i obrada grešaka (IDN-01)
@@ -196,18 +197,18 @@ flowchart LR
 | Interfejs | Implementacija | Modul / vlasnik | Uloga |
 |---|---|---|---|
 | `IAccessDecision` | `DefaultDenyAccessDecision` + `CreateAccountPolicy`, `PublicAuthenticationPolicy` | Platform.Access (ACC-05) | Odluka pre svakog endpointa |
-| `IAccessSubjectProvider` | `ResolverAccessSubjectProvider` | Platform.Api | Pozivalac iz session kolačića, nikad iz zahteva |
+| `IAccessSubjectProvider` | `ResolverAccessSubjectProvider` | Platform.Identity (`Interfaces/Access`, `Services/Access`) | Pozivalac iz session kolačića, nikad iz zahteva |
 | `IAccountRegistration` | `AccountRegistrationService` | Platform.Identity (IDN-01) | Validacija, heširanje, koordinacija transakcije i audita |
 | `IAccountRegistrationStore` | `EfAccountRegistrationStore` | Platform.Identity | Provera emaila, upis i upravljanje transakcijom |
 | `ITransactionalAuditWriter` | Audit modul | AUD-01 | Upis `account.created` u prosleđenu transakciju |
 | `IPasswordHasher` | `BCryptPasswordHasher` | Platform.Identity (IDN-02) | Isti heš pri kreiranju naloga (IDN-01) i proveri lozinke pri prijavi |
-| `IFederatedLoginService` | `FederatedLoginService` | Platform.Api (IDN-08) | Validiran principal → nalog → MFA → sesija i audit |
+| `IFederatedLoginService` | `FederatedLoginService` | Platform.Identity (IDN-08) | Validiran principal → nalog → MFA → sesija i audit |
 | `IExternalIdentityLinker` | `ExternalIdentityLinker` | Platform.Identity (IDN-08) | `(issuer, sub)` → tačno jedan nalog |
 | `IMfaCredentialsStore` | MFA skladište | IDN-06 | Čitanje MFA stanja naloga |
 | `IMfaPolicy` | MFA politika | IDN-06 / US-19 | Provera obaveznog MFA prema ulozi |
 | `ISessionCreator`, `ISessionStore`, `ISessionManager` | `StoreSessionCreator`, `SessionStore`, `SessionManager` | IDN-02, IDN-03 | Sesija, provera statusa naloga, opoziv |
 | `ITrustedAuditWriter` | Audit modul | AUD-01 | Trajni audit zapis `auth.login` |
-| `ILogger<FederatedLoginService>`, `ILogger<OidcLoginEvents>` | ASP.NET Core logging infrastruktura | Platform.Api | Strukturisano logovanje infrastrukturnih grešaka i neuspešnog opoziva sesije |
+| `ILogger<FederatedLoginService>`, `ILogger<OidcLoginEvents>` | ASP.NET Core logging infrastruktura | Platform.Identity (`FederatedLoginService`), Platform.Api (`OidcLoginEvents`) | Strukturisano logovanje infrastrukturnih grešaka i neuspešnog opoziva sesije |
 | `OpenIdConnectEvents` | `OidcLoginEvents` | Platform.Api (IDN-08) | Obrada callback-a, audit odbijanja, izdavanje platformskog kolačića i preusmerenje |
 
 Ostali moduli identitet naloga treba da dobijaju kroz odgovarajuće ugovore, bez direktnog pristupa internim tabelama drugog modula.
