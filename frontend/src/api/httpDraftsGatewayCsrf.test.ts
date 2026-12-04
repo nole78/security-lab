@@ -72,7 +72,9 @@ describe('AUT-01 kreiranje nacrta i CSRF zaštita (SEC-03)', () => {
   })
 
   it('čitanje liste ne traži CSRF token', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ drafts: [serverDraft], correlationId: 'abc' }))
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => (
+      jsonResponse({ drafts: [serverDraft], correlationId: 'abc' })
+    ))
 
     const result = await gatewayOver(fetchMock).list()
 
