@@ -6,7 +6,7 @@ This component persists assignments, attempts, individual deadline extensions, a
 
 - `PostgresAssignmentRepository` stores course and group assignments.
 - `PostgresAttemptStore` creates attempts atomically. The counter row is locked before a new attempt is inserted, so `MaxAttempts` cannot be exceeded by concurrent requests. A repeated idempotency key returns the original attempt.
-- `PostgresDeadlineExtensionStore` keeps every extension as a new version and rejects a stale previous deadline. The successful ASN-06 audit record is written in the same database transaction.
+- `PostgresDeadlineExtensionStore` keeps every extension as a new version. It returns `Saved`, `Conflict`, or `Failed` instead of throwing expected business errors; the successful ASN-06 audit record is written in the same database transaction.
 - `PostgresAssignmentFactsReader` and `PostgresAttemptCounter` expose read-only assignment availability, effective student deadline, maximum attempts, and attempts already used.
 
 ## Local setup and seed

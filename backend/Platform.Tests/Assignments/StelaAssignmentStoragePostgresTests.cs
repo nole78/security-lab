@@ -5,6 +5,7 @@ using Platform.Api.Modules.Assignments.Persistence;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Enums;
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 using Platform.Audit.Application;
 using Platform.Audit.Contracts;
 using Testcontainers.PostgreSql;
@@ -119,13 +120,18 @@ public sealed class StelaAssignmentStoragePostgresTests
         var firstDue = assignment.DueAtUtc.AddDays(2);
         var first = Override(assignment, assignment.DueAtUtc, firstDue);
 
-        await store.SaveAsync(first, Entry(assignment, assignment.DueAtUtc, firstDue));
+        var saved = await store.SaveAsync(first, Entry(assignment, assignment.DueAtUtc, firstDue));
         var stored = await store.GetAsync(assignment.Id, Student);
-
-        Assert.That(stored!.DueAtUtc, Is.EqualTo(firstDue));
-        Assert.ThrowsAsync<InvalidOperationException>(async () => await store.SaveAsync(
+        var conflict = await store.SaveAsync(
             Override(assignment, assignment.DueAtUtc, firstDue.AddDays(1)),
-            Entry(assignment, assignment.DueAtUtc, firstDue.AddDays(1))));
+            Entry(assignment, assignment.DueAtUtc, firstDue.AddDays(1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(saved, Is.EqualTo(DeadlineSaveOutcome.Saved));
+            Assert.That(stored!.DueAtUtc, Is.EqualTo(firstDue));
+            Assert.That(conflict, Is.EqualTo(DeadlineSaveOutcome.Conflict));
+        });
     }
 
     [Test]
@@ -136,13 +142,15 @@ public sealed class StelaAssignmentStoragePostgresTests
         await attempts.TryStartAsync(assignment.Id, Student, assignment.PublishedLabRevisionId, 3, Guid.NewGuid());
         var newDue = assignment.DueAtUtc.AddDays(1);
         var store = new PostgresDeadlineExtensionStore(dataSource, new RecordingTransactionalAudit(), new FixedCorrelation());
-        await store.SaveAsync(Override(assignment, assignment.DueAtUtc, newDue), Entry(assignment, assignment.DueAtUtc, newDue));
+        var saved = await store.SaveAsync(
+            Override(assignment, assignment.DueAtUtc, newDue), Entry(assignment, assignment.DueAtUtc, newDue));
         var reader = new PostgresAssignmentFactsReader(dataSource, new FixedTime(assignment.DueAtUtc.AddHours(1)), counter);
 
         var facts = await reader.GetAsync(assignment.Id, Student);
 
         Assert.Multiple(() =>
         {
+            Assert.That(saved, Is.EqualTo(DeadlineSaveOutcome.Saved));
             Assert.That(facts, Is.Not.Null);
             Assert.That(facts!.EffectiveDueAtUtc, Is.EqualTo(newDue));
             Assert.That(facts.Availability, Is.EqualTo(AssignmentAvailability.Available));
@@ -160,8 +168,13 @@ public sealed class StelaAssignmentStoragePostgresTests
     private static DateTimeOffset RoundToMicroseconds(DateTimeOffset value) =>
         new((value.UtcTicks / 10) * 10, TimeSpan.Zero);
 
-    private static StudentDeadlineOverride Override(Assignment assignment, DateTimeOffset previous, DateTimeOffset due) =>
-        new(assignment.Id, Student, due, previous, Teacher, DateTimeOffset.UtcNow);
+    private static StudentDeadlineOverride Override(Assignment assignment, DateTimeOffset previous, DateTimeOffset due)
+    {
+        var created = StudentDeadlineOverride.Create(assignment.Id, Student, due, previous, Teacher, DateTimeOffset.UtcNow);
+        return created is Result<StudentDeadlineOverride, OverrideCreationError>.Success success
+            ? success.Value
+            : throw new InvalidOperationException("Test deadline override must be valid.");
+    }
 
     private static DeadlineExtensionAuditEntry Entry(Assignment assignment, DateTimeOffset previous, DateTimeOffset due) =>
         new(DeadlineExtensionAuditOutcome.Success, assignment.Id, assignment.CourseId, Student, previous, due, null);
