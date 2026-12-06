@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,7 @@ namespace Platform.Membership.Infrastructure.Persistence;
 internal sealed class EfMembershipStore(
     IDbContextFactory<MembershipDbContext> contexts,
     ITransactionalAuditWriter audit,
+    ICourseEnrollmentLock? courseLock = null,
     ILogger<EfMembershipStore>? logger = null) : IMembershipStore
 {
     private readonly ILogger log = logger ?? NullLogger<EfMembershipStore>.Instance;
@@ -26,9 +28,15 @@ internal sealed class EfMembershipStore(
     public async ValueTask<ReadResult<CourseMember>> FindActiveAsync(
         Guid courseId, Guid accountId, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return await ValueTask.FromCanceled<ReadResult<CourseMember>>(cancellationToken);
+
         try
         {
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(db.Database.GetConnectionString()))
+                return ReadResult<CourseMember>.Unavailable;
+
             var member = await db.CourseMembers
                 .AsNoTracking()
                 .SingleOrDefaultAsync(
@@ -41,6 +49,9 @@ internal sealed class EfMembershipStore(
         }
         catch (Exception exception) when (DatabaseFailures.IsDatabaseError(exception))
         {
+            if (cancellationToken.IsCancellationRequested)
+                return await ValueTask.FromCanceled<ReadResult<CourseMember>>(cancellationToken);
+
             // Greška baze nije "nije upisan". Otkazivanje (OperationCanceledException) se ne hvata.
             return IsUnavailable(exception, "read")
                 ? ReadResult<CourseMember>.Unavailable
@@ -52,41 +63,71 @@ internal sealed class EfMembershipStore(
     public async ValueTask<AddMemberResult> AddAsync(
         CourseMember? member, AuditContext? auditContext, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return await ValueTask.FromCanceled<AddMemberResult>(cancellationToken);
         // Bez članstva, audit konteksta ili audit događaja nema upisa: rezultat umesto izuzetka (#323).
-        if (member is null || auditContext is null || MembershipAuditEvents.Enrolled(member) is not { } auditEvent)
+        if (member is null || auditContext is null ||
+            MembershipAuditEvents.Enrolled(member) is not { } auditEvent)
         {
+            return AddMemberResult.Unavailable;
+        }
+
+        // Bez lock-a kursa (ICourseEnrollmentLock, ACC-01) upis se i dalje odbija, ali sa jasnim razlogom u log-u:
+        // to je greška u podešavanju hosta ili testa, a ne nedostupna baza. Platform.Api lock registruje.
+        if (courseLock is null)
+        {
+            log.LogWarning(
+                "Enrollment refused: ICourseEnrollmentLock is not registered, so the course cannot be locked "
+                + "against concurrent archiving. Register it in the host or pass it to EfMembershipStore.");
             return AddMemberResult.Unavailable;
         }
 
         try
         {
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(db.Database.GetConnectionString()))
+                return AddMemberResult.Unavailable;
+
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                IsolationLevel.ReadCommitted, cancellationToken);
+            var dbTransaction = transaction.GetDbTransaction();
+            var locked = await courseLock.LockForEnrollmentAsync(member.CourseId, dbTransaction, cancellationToken);
+            if (locked != CourseEnrollmentLockResult.Open)
+            {
+                return locked switch
+                {
+                    CourseEnrollmentLockResult.NotFound => AddMemberResult.CourseNotFound,
+                    CourseEnrollmentLockResult.Archived => AddMemberResult.CourseArchived,
+                    _ => AddMemberResult.Unavailable
+                };
+            }
+
             db.CourseMembers.Add(member);
             await db.SaveChangesAsync(cancellationToken);
-
             var recorded = await audit.WriteAsync(
-                auditEvent,
-                auditContext,
-                transaction.GetDbTransaction(),
-                cancellationToken);
+                auditEvent, auditContext, dbTransaction, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return await ValueTask.FromCanceled<AddMemberResult>(cancellationToken);
 
-            // Nema audit zapisa -> nema upisa (izlazak bez commit-a poništava transakciju).
             if (!recorded.IsRecorded)
-            {
                 return AddMemberResult.AuditUnavailable;
-            }
 
             await transaction.CommitAsync(cancellationToken);
             return AddMemberResult.Added;
         }
         catch (DbUpdateException exception) when (IsActiveMemberConflict(exception))
         {
+            if (cancellationToken.IsCancellationRequested)
+                return await ValueTask.FromCanceled<AddMemberResult>(cancellationToken);
+
             // Drugi zahtev je upisao istog korisnika; izlazak bez commit-a poništava transakciju.
             return AddMemberResult.AlreadyActive;
         }
         catch (Exception exception) when (DatabaseFailures.IsDatabaseError(exception))
         {
+            if (cancellationToken.IsCancellationRequested)
+                return await ValueTask.FromCanceled<AddMemberResult>(cancellationToken);
+
             // Izuzetak biblioteke postaje rezultat. Unavailable (baza nije dostupna, commit nije
             // potvrđen) ne dokazuje da upis nije sačuvan, pa se ne ponavlja automatski.
             // Otkazivanje (OperationCanceledException) se ne hvata.
@@ -97,7 +138,8 @@ internal sealed class EfMembershipStore(
     }
 
     // Nedostupnost je očekivana i ne beleži se ovde (servis je beleži sa korelacionim ID-jem).
-    // Ostala greška baze je defekt: beleži se sa izuzetkom (SqlState, poruka), da ostane vidljiva.
+    // Ostala greška baze je defekt: beleži se tip greške, bez poruke i SQL detalja (review #441),
+    // kao Team21CourseReader. Ceo trag ostaje u PostgreSQL log-u servera.
     private bool IsUnavailable(Exception exception, string operation)
     {
         if (DatabaseFailures.IsUnavailable(exception))
@@ -105,7 +147,10 @@ internal sealed class EfMembershipStore(
             return true;
         }
 
-        log.LogError(exception, "Membership database error that is not an outage ({Operation}).", operation);
+        log.LogError(
+            "Membership database error that is not an outage ({Operation}, {ErrorType}).",
+            operation,
+            exception.GetType().Name);
         return false;
     }
 

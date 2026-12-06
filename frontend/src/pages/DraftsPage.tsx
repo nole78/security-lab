@@ -6,6 +6,7 @@ import { useDrafts } from '../components/drafts/useDrafts'
 import { labTypeLabel } from '../components/drafts/DraftTypes'
 import type { CreateDraftData } from '../components/drafts/DraftTypes'
 import type { DraftsGateway } from '../api/draftsGateway'
+import { EditTaskForm } from '../components/labs/EditTaskForm'
 
 type Props = {
   gateway: DraftsGateway
@@ -17,6 +18,7 @@ export default function DraftsPage({ gateway }: Props) {
   } = useDrafts(gateway)
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [editId, setEditId] = useState<string | null>(null)
 
   // Izvodi se iz liste, ne čuva se kopija koja može da zastari.
   const selectedDraft = drafts.find(draft => draft.id === selectedId) ?? null
@@ -31,6 +33,17 @@ export default function DraftsPage({ gateway }: Props) {
     clearCreateError()
     setShowCreateForm(current => !current)
     setSelectedId(null)
+    setEditId(null)
+  }
+
+  function handleOpen(draftId: string) {
+    setEditId(null)
+    setSelectedId(draftId)
+  }
+
+  function handleEdit(draftId: string) {
+    setSelectedId(null)
+    setEditId(draftId)
   }
 
   return (
@@ -87,7 +100,15 @@ export default function DraftsPage({ gateway }: Props) {
       {loadState === 'ready' && (
         <DraftList
           drafts={drafts}
-          onOpen={setSelectedId}
+          onOpen={handleOpen}
+          onEdit={handleEdit}
+        />
+      )}
+
+      {editId && (
+        <EditTaskForm
+          taskId={editId}
+          onClose={() => setEditId(null)}
         />
       )}
     </section>

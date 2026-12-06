@@ -1,10 +1,12 @@
 using System.Net;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Platform.Identity.Persistence;
+using Platform.Identity.Services.Sessions;
 using Platform.Identity.Tests.Helpers;
 using Platform.Identity.Testing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -98,6 +100,24 @@ public abstract class IntegrationTestBase
         return scope.ServiceProvider.GetRequiredService<TService>();
     }
 
+    /// <summary>POSTs <paramref name="body"/> as JSON with the session cookie <paramref name="rawToken"/>.</summary>
+    protected static async Task<HttpResponseMessage> PostWithSessionAsync(
+        string url, string rawToken, object body, HttpClient? client = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) };
+        request.Headers.Add("Cookie", $"{SessionCookie.Name}={rawToken}");
+        return await (client ?? Client).SendAsync(request);
+    }
+
+    /// <summary>The raw session token from the session cookie that <paramref name="response"/> sets.</summary>
+    protected static string SessionTokenFrom(HttpResponseMessage response)
+    {
+        var cookie = response.Headers.GetValues("Set-Cookie")
+            .Single(value => value.StartsWith(SessionCookie.Name + "=", StringComparison.Ordinal))
+            .Split(';')[0];
+        return cookie[(cookie.IndexOf('=') + 1)..];
+    }
+
     /// <summary>
     /// A variant of <see cref="Factory"/> whose requests come from <paramref name="clientAddress"/>. TestServer
     /// leaves <c>Connection.RemoteIpAddress</c> empty, so a startup filter sets it before the app's pipeline runs.
@@ -105,6 +125,17 @@ public abstract class IntegrationTestBase
     protected static WebApplicationFactory<Program> HostWithClientAddress(IPAddress clientAddress) =>
         Factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
             services.AddSingleton<IStartupFilter>(new ClientAddressStartupFilter(clientAddress))));
+
+    /// <summary>
+    /// A variant of <see cref="Factory"/> whose <see cref="TimeProvider"/> is <paramref name="clock"/>, usually a Moq
+    /// mock with <c>Setup(t => t.GetUtcNow())</c>, so a test can move time. <see cref="Factory"/> itself keeps the real clock.
+    /// </summary>
+    protected static WebApplicationFactory<Program> HostWithClock(TimeProvider clock) =>
+        Factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton(clock);
+        }));
 
     /// <summary>
     /// A variant of <see cref="Factory"/> whose PlatformIdentityDbContext runs <paramref name="interceptor"/>, for tests

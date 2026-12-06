@@ -1,6 +1,4 @@
-using System.Data.Common;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Platform.Identity.Models.Audit;
 using Platform.Identity.Enums.Accounts;
@@ -8,11 +6,15 @@ using Platform.Audit.Contracts;
 using Platform.Identity.Interfaces.Accounts;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Services.Audit;
+using Platform.Identity.Helpers.Accounts;
+using Platform.Identity.Models.Accounts;
 namespace Platform.Identity.Services.Accounts;
 
 /// <summary>
-/// IDN-05: an administrator clears the lockout of one account. A successful unlock is one transaction: the
-/// cleared counter and lockout end, and the Audit record. If either fails nothing is stored.
+/// IDN-05: an administrator clears the lockout of one account. A successful unlock clears the password lockout,
+/// the MFA lockout (#270) or both (counters and lockout ends) together with the Audit record (lockoutKind
+/// password, mfa or both) in one transaction. If any of it fails nothing is stored. The answer is NotLocked (409)
+/// only when neither lockout is active.
 /// The status and the sessions of the account are not touched. Refusals are recorded in Audit too,
 /// but never change anything. Same structure as <see cref="ChangeAccountStatus"/> (IDN-03).
 /// </summary>
@@ -26,6 +28,18 @@ public sealed partial class UnlockAccount(
     ILogger<UnlockAccount> logger)
 {
     public async Task<UnlockAccountOutcome> ExecuteAsync(Guid targetId, CancellationToken ct = default)
+    {
+        var result = await AccountOperation.RunAsync(() => ExecuteCoreAsync(targetId, ct), ct);
+        if (result is AccountOperationResult<UnlockAccountOutcome>.Success done)
+            return done.Value;
+        if (result is AccountOperationResult<UnlockAccountOutcome>.Canceled && ct.IsCancellationRequested)
+            return await Task.FromCanceled<UnlockAccountOutcome>(ct);
+
+        logger.LogError("Account unlock could not be completed: a dependency failed.");
+        return UnlockAccountOutcome.Unavailable;
+    }
+
+    private async Task<UnlockAccountOutcome> ExecuteCoreAsync(Guid targetId, CancellationToken ct)
     {
         var correlationId = ResolveCorrelationId();
 
@@ -47,22 +61,31 @@ public sealed partial class UnlockAccount(
 
         UnlockAccountOutcome refusal;
         string reasonCode;
-        try
         {
             await using var work = await store.BeginAsync(ct);
 
             var account = await work.FindForUpdateAsync(targetId, ct);
+            DateTimeOffset? passwordEnd = null;
+            DateTimeOffset? mfaEnd = null;
+            if (account is not null)
+            {
+                // One time for both clears, so the two lockouts are judged against the same instant.
+                var now = clock.GetUtcNow();
+                passwordEnd = await work.ClearLockoutAsync(account, now, ct);
+                mfaEnd = await work.ClearMfaLockoutAsync(account.Id, now, ct);
+            }
+
             if (account is null)
             {
                 (refusal, reasonCode) = (UnlockAccountOutcome.NotFound, "account_not_found");
             }
-            else if (await work.ClearLockoutAsync(account, clock.GetUtcNow(), ct) is not { } clearedEnd)
+            else if (passwordEnd is null && mfaEnd is null)
             {
                 (refusal, reasonCode) = (UnlockAccountOutcome.NotLocked, "not_locked");
             }
             else
             {
-                var draftResult = IdentityAuditProducer.CreateAccountUnlockedDraft(targetId, clearedEnd, null);
+                var draftResult = IdentityAuditProducer.CreateAccountUnlockedDraft(targetId, passwordEnd, mfaEnd);
                 if (draftResult is not AuditMappingResult<AuditEventDraft>.Success created)
                 {
                     var reason = draftResult is AuditMappingResult<AuditEventDraft>.Failure failure
@@ -87,11 +110,6 @@ public sealed partial class UnlockAccount(
                 return UnlockAccountOutcome.Success;
             }
         }
-        catch (Exception ex) when (ex is DbException or DbUpdateException)
-        {
-            logger.LogError(ex, "Account unlock was rolled back: the database failed.");
-            return UnlockAccountOutcome.Unavailable;
-        }
 
         // The transaction above is closed here, so the refusal gets its own short one.
         return await RefuseAsync(refusal, actor, AuditOutcome.Failure, targetId, correlationId, reasonCode, ct);
@@ -102,7 +120,7 @@ public sealed partial class UnlockAccount(
         UnlockAccountOutcome outcome, AuditActor actor, AuditOutcome auditOutcome,
         Guid targetId, string correlationId, string reasonCode, CancellationToken ct)
     {
-        try
+        var result = await AccountOperation.RunAsync(async () =>
         {
             await using var work = await store.BeginAsync(ct);
             var recorded = await audit.WriteAsync(
@@ -118,11 +136,12 @@ public sealed partial class UnlockAccount(
                 await work.CommitAsync(ct);
             else
                 logger.LogError("A refused account unlock ({Outcome}) was not recorded: {Status}.", outcome, recorded.Status);
-        }
-        catch (Exception ex) when (ex is DbException or DbUpdateException)
-        {
-            logger.LogError(ex, "A refused account unlock ({Outcome}) was not recorded.", outcome);
-        }
+            return true;
+        }, ct);
+        if (result is AccountOperationResult<bool>.Canceled && ct.IsCancellationRequested)
+            return await Task.FromCanceled<UnlockAccountOutcome>(ct);
+        if (result is not AccountOperationResult<bool>.Success)
+            logger.LogError("A refused account unlock ({Outcome}) was not recorded: a dependency failed.", outcome);
 
         return outcome;
     }

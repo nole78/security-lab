@@ -22,9 +22,11 @@ internal static class IdentityRateLimitPolicyCatalog
     [
         Login,
         new(RateLimitPolicies.PasswordReset, static options => options.PasswordReset, Audit: null),
+        new(RateLimitPolicies.PasswordChange, static options => options.PasswordChange, Audit: default),
         new(RateLimitPolicies.AccountStatusChange, static options => options.AccountStatusChange, Audit: null),
         new(RateLimitPolicies.AccountCreate, static options => options.AccountCreate, Audit: null),
         new(RateLimitPolicies.MfaVerify, static options => options.MfaVerify, ThrottledRequestAudit.Mfa),
+        new(RateLimitPolicies.BackupCodeGenerate, static options => options.BackupCodeGenerate, Audit: default),
     ];
 
     private static readonly IReadOnlyDictionary<string, IdentityRateLimitPolicy> ByName =

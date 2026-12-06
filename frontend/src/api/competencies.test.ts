@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../auth/apiClient'
-import { NetworkError } from '../models/ApiErrors'
 import {
   addLaboratoryCompetency,
   loadCompetencyCatalog,
@@ -113,6 +112,19 @@ describe('PRG-04 competency API', () => {
     await expect(loadLaboratoryCompetencies(missing, laboratoryId)).resolves.toMatchObject(error)
   })
 
+  it.each([addLaboratoryCompetency, removeLaboratoryCompetency])('maps an unavailable competency on %s', async changeLink => {
+    const request = vi.fn().mockResolvedValue(jsonResponse({ error: 'competency_not_found', detail: 'private exception' }, 404))
+
+    await expect(changeLink(request, laboratoryId, competency.id)).resolves.toEqual({
+      ok: false,
+      error: {
+        status: 404,
+        code: 'competency_not_found',
+        message: 'Izabrana kompetencija više nije dostupna. Učitajte prikaz ponovo.',
+      },
+    })
+  })
+
   it('replaces network exception text with a safe message', async () => {
     const request = vi.fn().mockRejectedValue(new TypeError('private network exception'))
 
@@ -154,11 +166,11 @@ describe('PRG-04 competency API', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('preserves cancellation when AuthContext wraps a fetch abort as NetworkError', async () => {
+  it('preserves cancellation when the request aborts', async () => {
     const controller = new AbortController()
-    const request = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+    const request = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => {
       controller.abort()
-      throw new NetworkError(controller.signal.reason)
+      return Promise.reject(new TypeError('Request aborted'))
     })
 
     await expect(loadCompetencyCatalog(request, controller.signal)).resolves.toMatchObject({

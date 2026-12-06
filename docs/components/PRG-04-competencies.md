@@ -23,14 +23,65 @@ Jedna laboratorija ima 0..N kompetencija, a ista kompetencija može biti povezan
 | `frontend/src/api/competencies.ts` | HTTP adapter preko `AuthContext.request`, validacija odgovora i prekid zastarelih zahteva |
 | `CompetencyEndpoints` | HTTP ugovor, identitet i bezbedni odgovori |
 | `Prg04SessionIdentity` | Aktivna serverska sesija i aktivan nalog |
-| `CompetencyLinkService` | Provera laboratorije i prava, naslov laboratorije i serverska mogućnost izmene |
-| `ILaboratoryRepository` / `ICourseMembership` | Postojeća laboratorija, njen sačuvani kurs i članstvo |
-| `LabOpenPolicy` | Pravila LAB konteksta za čitanje |
+| `CompetencyCatalogService` | Učitavanje kataloga |
+| `CompetencyLinkService` | Čitanje i izmena veza uz prethodnu proveru pristupa |
+| `CompetencyLinkAccess` | Provera laboratorije, prava čitanja i mogućnosti izmene |
+| `ILaboratoryLookup` / `ICourseMembership` | Čitanje postojeće laboratorije, njenog kursa i članstva |
+| `LaboratoryReadAccess` | Zajednička provera članstva i objavljenosti koju koriste LAB-05 i PRG-04 |
 | `ILabPublicContentReader` | Potvrda objavljenog sadržaja za studentsko čitanje |
 | `CompetencyLinkManagePolicy` / `IAccessDecision` | Posebna ACC radnja za izmene veza |
 | `ICompetencyCatalog` | Čitanje postojećeg kataloga |
 | `ILaboratoryCompetencyStore` | Čitanje, dodavanje i uklanjanje veza |
 | `PostgresLaboratoryCompetencyStore` | EF Core / Npgsql adapter za oba PRG ugovora |
+
+## SOLID i obrazac rezultata
+
+`CompetencyCatalogService` učitava katalog, `CompetencyLinkService` obrađuje veze, a `CompetencyLinkAccess` proverava postojeću laboratoriju i pristup. Zajednički `LaboratoryReadAccess` primenjuje članstvo i objavljenost za LAB-05 i PRG-04. Time su razdvojene odgovornosti servisa (SRP), a zavisnost od laboratorija sužena na `ILaboratoryLookup` (ISP). Tipizirane fabrike kataloga i skladišta prosleđuju se kroz konstruktor; njihovo razrešavanje ostaje u DI registraciji (DIP). Test skladište poštuje validaciju ID-eva i ishode produkcionog ugovora (LSP).
+
+Servisi vraćaju `CompetencyOperationResult`. Kolekcija `Competencies` podrazumevano je prazna, a `LaboratoryTitle` prazan string; neuspeh se određuje statusom. `StorageUnavailable` označava nedostajuće skladište ili neuspeh koji je ono prijavilo, `DependencyUnavailable` neočekivan kvar zavisnosti, a `Canceled` otkazan zahtev. HTTP mapiranje je opisano u [PRG-04-mapping.md](PRG-04-mapping.md#http-ugovor).
+
+Po uzoru na IDN-05 koristi se postojeći `PersistenceOperation`, koji neuspešan završetak asinhrone zavisnosti pretvara u rezultat. To obuhvata i `NullReferenceException` iz zavisnosti. Klijent dobija generičku poruku; trenutni serverski log sadrži poruku i `traceId`, bez izvornog izuzetka. Opcione vrednosti poput odsutnog opisa kompetencije i dalje mogu biti `null` prema svom ugovoru.
+
+## DFD: granica odgovornosti PRG-04
+
+Gornji i donji klijentski čvor predstavljaju isti React ekran. Katalog je dostupan
+uz aktivnu sesiju i nalog. Čitanje veza zahteva LAB vidljivost, a izmena zasebno
+ACC pravo `prg04.competency.links.manage`.
+
+```mermaid
+flowchart TB
+  C["React LaboratoryCompetencies<br/>Zahtev klijenta"]
+  R["React LaboratoryCompetencies<br/>Odgovor klijentu"]
+
+  subgraph SERVER["Serverska granica poverenja · PRG-04"]
+    P1(["P1 · Proveri sesiju i nalog"])
+    P2(["P2 · Proveri pristup laboratoriji<br/>LAB čitanje ili ACC izmena"])
+    P3(["P3 · Čitaj katalog ili obradi veze"])
+    P4(["P4 · Pripremi HTTP odgovor"])
+    D1[("D1 · prg04.competencies")]
+    D2[("D2 · prg04.laboratory_competencies")]
+
+    P1 -->|"Potvrđen identitet i zahtev za katalog"| P3
+    P1 -->|"UserId, operacija i ID-evi za veze"| P2
+    P2 -->|"ID laboratorije za čitanje<br/>ili par ID-eva za izmenu"| P3
+    P2 -->|"Naslov i canManage<br/>ili odbijanje pristupa"| P4
+    P3 -->|"Katalog, detalji veza ili provera kompetencije"| D1
+    D1 -->|"Zapisi kompetencija"| P3
+    P3 -->|"ID laboratorije ili par ID-eva veze"| D2
+    D2 -->|"Veze ili ishod izmene"| P3
+    P3 -->|"Rezultat čitanja, izmene ili bezbedna greška"| P4
+  end
+
+  C -->|"Sesijski cookie, metod i ID-evi iz putanje"| P1
+  P1 -->|"401 · odgovor o identitetu"| R
+  P4 -->|"Katalog, veze sa canManage,<br/>ishod izmene ili bezbedna greška"| R
+
+  style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
+```
+
+P2 koristi `CompetencyLinkAccess` sa `ILaboratoryLookup` i zajedničkim `LaboratoryReadAccess`, koji čita `ICourseMembership`, a za studentsko čitanje
+i `ILabPublicContentReader`. Odluka o izmeni i vrednost `canManage` dolaze iz
+`IAccessDecision`. Podaci kataloga i veza pripadaju PRG-04.
 
 ## Arhitektura
 
@@ -38,11 +89,13 @@ Jedna laboratorija ima 0..N kompetencija, a ista kompetencija može biti povezan
 flowchart TB
   CLIENT["React LaboratoryCompetencies<br/>AuthContext.request"] --> EP["CompetencyEndpoints"]
   EP --> ID["Prg04SessionIdentity<br/>sesija + status naloga"]
+  EP --> LIST["CompetencyCatalogService"] --> CATALOG["ICompetencyCatalog"]
   EP --> SERVICE["CompetencyLinkService"]
-  SERVICE --> LAB["ILaboratoryRepository<br/>postojanje + sačuvani kurs"]
-  SERVICE --> READ["Čitanje: LabOpenPolicy<br/>ICourseMembership"]
+  SERVICE --> ACCESS["CompetencyLinkAccess"]
+  ACCESS --> LAB["ILaboratoryLookup<br/>postojanje + sačuvani kurs"]
+  ACCESS --> READ["LaboratoryReadAccess<br/>LabOpenPolicy + ICourseMembership"]
   READ --> PUBLIC["Student: ILabPublicContentReader<br/>objavljena laboratorija istog kursa"]
-  SERVICE --> EDIT["canManage i izmena: IAccessDecision<br/>CompetencyLinkManagePolicy"]
+  ACCESS --> EDIT["canManage i izmena: IAccessDecision<br/>CompetencyLinkManagePolicy"]
   EDIT --> LAB
   EDIT --> MEMBER["ICourseMembership<br/>nastavnik konkretnog kursa"]
   SERVICE --> CATALOG["ICompetencyCatalog"]
@@ -51,6 +104,10 @@ flowchart TB
   LINKS --> STORE
   STORE --> DB[("PostgreSQL / prg04<br/>competencies<br/>laboratory_competencies")]
 ```
+
+DI registracija prosleđuje tipizirane fabrike kataloga i skladišta. One razrešavaju zavisnosti posle provere pristupa i omogućavaju odgovor `503` kada skladište nije podešeno.
+
+Dijagrami su zadržani bez dopune granama za `DependencyUnavailable` i `Canceled`. Aktuelni ishodi navedeni su u tekstualnom HTTP ugovoru.
 
 ## Tok podataka i prava
 

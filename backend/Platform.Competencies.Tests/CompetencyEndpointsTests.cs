@@ -19,8 +19,9 @@ using Platform.Api.Endpoints;
 using Platform.Api.Modules.Competencies;
 using Platform.Api.Modules.Laboratories.Application;
 using Platform.Api.Modules.Laboratories.Domain;
-using Platform.Api.Services.Identity;
+using Platform.Api.Modules.Laboratories.Infrastructure;
 using Platform.Competencies.Contracts;
+using Platform.Competencies.Composition;
 using Platform.Competencies.Domain;
 using Platform.Identity.Enums;
 using Platform.Identity.Interfaces.Accounts;
@@ -34,6 +35,7 @@ using Platform.Identity.Testing;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
 using Platform.Identity.Services.Sessions;
+using Platform.TestSupport;
 
 namespace Platform.Competencies.Tests;
 
@@ -348,16 +350,23 @@ public sealed class CompetencyEndpointsTests
     }
 
     [Test]
-    public async Task TwoCompetencies_CanBeAddedReadAndRemovedIndependentlyThroughHttp()
+    public Task TwoCompetencies_CanBeAddedReadAndRemovedIndependentlyThroughHttp() =>
+        VerifyMappingWorkflowAsync();
+
+    internal static async Task VerifyMappingWorkflowAsync(string? connectionString = null)
     {
-        using var factory = new Prg04Factory();
-        using var client = factory.CreateCsrfClient();
+        using var factory = new Prg04Factory(includeCompetencyStores: connectionString is null);
+        using var postgresHost = connectionString is null ? null : factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.TryAddCompetencyPersistence(connectionString)));
+        using var client = (postgresHost ?? factory).CreateCsrfClient();
         using var first = await Send(client, "PUT", Link(LabId), "teacher");
         using var second = await Send(client, "PUT", Link(LabId, SecondCompetencyId), "teacher");
+        using var denied = await Send(client, "DELETE", Link(LabId), "student");
         using var read = await Send(client, "GET", Links(LabId), "student");
 
         Assert.That(first.StatusCode, Is.EqualTo(HttpStatusCode.Created));
         Assert.That(second.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        Assert.That(denied.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
         Assert.That(read.StatusCode, Is.EqualTo(HttpStatusCode.OK));
         var links = await read.Content.ReadFromJsonAsync<LaboratoryCompetenciesResponse>();
         Assert.That(links!.Competencies.Select(x => x.Id),
@@ -381,7 +390,7 @@ public sealed class CompetencyEndpointsTests
     {
         using var factory = new Prg04Factory();
         factory.Store.Seed(LabId, CompetencyId);
-        factory.PublicContent.Content = scenario == "missing" ? null : LabPublicContent.Create(
+        factory.PublicContent.Content = scenario == "missing" ? null : TestLabs.NewLab(
             scenario == "wrong-laboratory" ? OtherLabId : LabId,
             scenario == "foreign-course" ? ForeignCourse : Course, Teacher,
             scenario == "draft" ? LabVisibilityState.Draft :
@@ -389,7 +398,7 @@ public sealed class CompetencyEndpointsTests
             "Lab", "Goal", []);
         if (scenario == "archived-laboratory")
             await factory.Laboratories.UpdateAsync(Laboratory.Rehydrate(
-                LabId, Course, "Archived lab", LabStatus.Archived, Teacher, DateTimeOffset.UtcNow));
+                LabId, Course, "Archived lab", LabStatus.Archived, Teacher, DateTimeOffset.UtcNow).Laboratory!);
         using var client = factory.CreateCsrfClient();
         using var response = await Send(client, "GET", Links(LabId), "student");
         using var missing = await Send(client, "GET", Links(MissingLabId), "student");
@@ -436,10 +445,28 @@ public sealed class CompetencyEndpointsTests
         Assert.That(existing.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
         Assert.That(missing.StatusCode, Is.EqualTo(existing.StatusCode));
         Assert.That(await existing.Content.ReadAsStringAsync(), Is.EqualTo(await missing.Content.ReadAsStringAsync()));
+        Assert.That(factory.PersistenceResolutions, Is.Zero);
         Assert.That(factory.Store.ReadCalls, Is.Zero);
         Assert.That(factory.Store.MutationCalls, Is.Zero);
         Assert.That(factory.Store.HasLink(targetLab, CompetencyId), Is.True);
         Assert.That(factory.Store.HasLink(MissingLabId, CompetencyId), Is.True);
+    }
+
+    [Test]
+    public async Task TestStore_ReturnsInvalidLaboratoryIdBeforeOtherFailures()
+    {
+        var store = new RecordingStore();
+
+        var read = await store.GetForLaboratoryAsync(Guid.Empty);
+        var add = await store.AddAsync(Guid.Empty, Guid.Empty);
+        var remove = await store.RemoveAsync(Guid.Empty, Guid.Empty);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Status, Is.EqualTo(CompetencyResultStatus.InvalidLaboratoryId));
+            Assert.That(add.Status, Is.EqualTo(CompetencyResultStatus.InvalidLaboratoryId));
+            Assert.That(remove.Status, Is.EqualTo(CompetencyResultStatus.InvalidLaboratoryId));
+        });
     }
 
     [TestCase("PUT")]
@@ -545,6 +572,48 @@ public sealed class CompetencyEndpointsTests
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
     }
 
+    [TestCase("GET", true)]
+    [TestCase("GET", false)]
+    [TestCase("PUT", false)]
+    public async Task FaultedStorage_Returns503WithoutExceptionDetails(string method, bool catalog)
+    {
+        const string detail = "Dependency returned an invalid value.";
+        using var factory = new Prg04Factory();
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddScoped<ICompetencyCatalog>(_ => throw new NullReferenceException(detail));
+            services.AddScoped<ILaboratoryCompetencyStore>(_ => throw new NullReferenceException(detail));
+        }));
+        using var client = host.CreateCsrfClient();
+        string path = catalog ? CompetencyEndpoints.CatalogPath : method == "GET" ? Links(LabId) : Link(LabId);
+        using var response = await Send(client, method, path, "teacher");
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+            Assert.That(response.Headers.CacheControl?.NoStore, Is.True);
+            Assert.That(body, Does.Contain("Competency operation unavailable"));
+            Assert.That(body, Does.Not.Contain(detail).And.Not.Contain(nameof(NullReferenceException)));
+        });
+    }
+
+    [Test]
+    public async Task Catalog_WhenCanceled_ReturnsCanceledBeforeResolvingStorage()
+    {
+        bool resolved = false;
+        var catalog = new CompetencyCatalogService(() =>
+        {
+            resolved = true;
+            return null;
+        });
+
+        var result = await catalog.ListAsync(new CancellationToken(canceled: true));
+
+        Assert.That(result.Status, Is.EqualTo(CompetencyOperationStatus.Canceled));
+        Assert.That(resolved, Is.False);
+    }
+
     [TestCase("PUT")]
     [TestCase("DELETE")]
     public async Task EmptyCompetencyId_IsRejectedWithoutMutation(string method)
@@ -555,6 +624,48 @@ public sealed class CompetencyEndpointsTests
 
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
         Assert.That(factory.Store.MutationCalls, Is.Zero);
+    }
+
+    [Test]
+    public async Task ActiveStudent_CanReadCompetencyCatalog()
+    {
+        using var factory = new Prg04Factory();
+        using var client = factory.CreateCsrfClient();
+        using var response = await Send(client, "GET", CompetencyEndpoints.CatalogPath, "student");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var catalog = await response.Content.ReadFromJsonAsync<CompetencyCatalogResponse>();
+        Assert.That(catalog!.Competencies.Select(c => c.Id), Is.EquivalentTo(BuiltInCompetencies.All.Select(c => c.Id)));
+    }
+
+    [TestCase("PUT")]
+    [TestCase("DELETE")]
+    public async Task EmptyLaboratoryId_ReturnsValidationErrorWithoutMutation(string method)
+    {
+        using var factory = new Prg04Factory();
+        using var client = factory.CreateCsrfClient();
+        using var response = await Send(client, method, Link(Guid.Empty), "teacher");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+        Assert.That((await response.Content.ReadFromJsonAsync<CompetencyErrorResponse>())!.Error, Is.EqualTo("invalid_laboratory_id"));
+        Assert.That(factory.Store.MutationCalls, Is.Zero);
+    }
+
+    [TestCase("GET")]
+    [TestCase("PUT")]
+    [TestCase("DELETE")]
+    public async Task MissingStore_OnlyReturnsUnavailableForAccessibleLaboratory(string method)
+    {
+        using var factory = new Prg04Factory(includeCompetencyStores: false);
+        using var client = factory.CreateCsrfClient();
+        foreach (Guid id in new[] { LabId, ForeignLabId, MissingLabId })
+        {
+            using var response = await Send(client, method, method == "GET" ? Links(id) : Link(id), "teacher");
+            var expected = id == LabId ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.NotFound;
+            Assert.That(response.StatusCode, Is.EqualTo(expected), $"Laboratory {id}");
+            var error = await response.Content.ReadFromJsonAsync<CompetencyErrorResponse>();
+            Assert.That(error!.Error, Is.EqualTo(id == LabId ? "competency_storage_unavailable" : "laboratory_not_found"));
+        }
     }
 
     private static string Links(Guid laboratoryId) => $"/api/laboratories/{laboratoryId:D}/competencies";
@@ -601,6 +712,7 @@ public sealed class CompetencyEndpointsTests
         public RecordingCatalog Catalog { get; } = new();
         public RecordingStore Store { get; } = new();
         public TestPublicContentReader PublicContent { get; } = new();
+        public int PersistenceResolutions { get; private set; }
 
         public Prg04Factory(string environment = "Production", bool includeCompetencyStores = true,
             bool hideManagePolicy = false, bool hideEntryPolicy = false)
@@ -610,10 +722,10 @@ public sealed class CompetencyEndpointsTests
             _hideManagePolicy = hideManagePolicy;
             _hideEntryPolicy = hideEntryPolicy;
             var now = DateTimeOffset.UtcNow;
-            Laboratories.AddAsync(Laboratory.Rehydrate(LabId, Course, "Own lab", LabStatus.Draft, Teacher, now)).GetAwaiter().GetResult();
-            Laboratories.AddAsync(Laboratory.Rehydrate(OtherLabId, Course, "Other author's lab", LabStatus.Draft, OtherTeacher, now)).GetAwaiter().GetResult();
-            Laboratories.AddAsync(Laboratory.Rehydrate(ForeignLabId, ForeignCourse, "Foreign course lab", LabStatus.Draft, ForeignTeacher, now)).GetAwaiter().GetResult();
-            Laboratories.AddAsync(Laboratory.Rehydrate(LegacyLabId, "No course", LabStatus.Draft, Teacher, now)).GetAwaiter().GetResult();
+            Laboratories.AddAsync(Laboratory.Rehydrate(LabId, Course, "Own lab", LabStatus.Draft, Teacher, now).Laboratory!).GetAwaiter().GetResult();
+            Laboratories.AddAsync(Laboratory.Rehydrate(OtherLabId, Course, "Other author's lab", LabStatus.Draft, OtherTeacher, now).Laboratory!).GetAwaiter().GetResult();
+            Laboratories.AddAsync(Laboratory.Rehydrate(ForeignLabId, ForeignCourse, "Foreign course lab", LabStatus.Draft, ForeignTeacher, now).Laboratory!).GetAwaiter().GetResult();
+            Laboratories.AddAsync(Laboratory.Rehydrate(LegacyLabId, "No course", LabStatus.Draft, Teacher, now).Laboratory!).GetAwaiter().GetResult();
             Membership.Set(Course, Teacher, CourseRole.Teacher);
             Membership.Set(Course, Student, CourseRole.Student);
             Membership.Set(Course, OtherTeacher, CourseRole.Teacher);
@@ -657,8 +769,16 @@ public sealed class CompetencyEndpointsTests
                 }
                 if (_includeCompetencyStores)
                 {
-                    services.AddSingleton<ICompetencyCatalog>(Catalog);
-                    services.AddSingleton<ILaboratoryCompetencyStore>(Store);
+                    services.AddScoped<ICompetencyCatalog>(_ =>
+                    {
+                        PersistenceResolutions++;
+                        return Catalog;
+                    });
+                    services.AddScoped<ILaboratoryCompetencyStore>(_ =>
+                    {
+                        PersistenceResolutions++;
+                        return Store;
+                    });
                 }
             });
         }
@@ -688,31 +808,31 @@ public sealed class CompetencyEndpointsTests
         public Task<IReadOnlyList<SessionInfo>> ListForUser(Guid userId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    // Keeps the trusted repository's exact return values, including a legacy row
-    // without CourseId. This models the current PostgreSQL adapter's boundary.
     private sealed class TestLaboratories : ILaboratoryRepository
     {
-        private readonly Dictionary<Guid, Laboratory> _laboratories = [];
+        private readonly InMemoryLaboratoryRepository _repository = new();
         public int ReadCalls { get; private set; }
-        public Task<RepositoryResult> AddAsync(Laboratory laboratory, CancellationToken cancellationToken = default)
-        {
-            _laboratories.Add(laboratory.Id, laboratory);
-            return Task.FromResult(RepositoryResult.Ok);
-        }
+        public Task<RepositoryResult> AddAsync(Laboratory laboratory, CancellationToken cancellationToken = default) =>
+            _repository.AddAsync(laboratory, cancellationToken);
+
         public Task<Laboratory?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         {
             ReadCalls++;
-            return Task.FromResult(_laboratories.GetValueOrDefault(id));
+            return _repository.GetByIdAsync(id, cancellationToken);
         }
+
         public Task<IReadOnlyList<Laboratory>> ListAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<Laboratory>>(_laboratories.Values.ToArray());
-        public Task<RepositoryResult> UpdateAsync(Laboratory laboratory, CancellationToken cancellationToken = default)
-        {
-            _laboratories[laboratory.Id] = laboratory;
-            return Task.FromResult(RepositoryResult.Ok);
-        }
-        public Task<RepositoryResult<LabRevision>> AddRevisionAsync(Guid laboratoryId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<RepositoryResult<IReadOnlyList<LabRevision>>> GetRevisionsAsync(Guid laboratoryId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            _repository.ListAsync(cancellationToken);
+
+        public Task<RepositoryResult> UpdateAsync(Laboratory laboratory, CancellationToken cancellationToken = default) =>
+            _repository.UpdateAsync(laboratory, cancellationToken);
+
+        public Task<RepositoryResult<LabRevision>> AddRevisionAsync(Guid laboratoryId, CancellationToken cancellationToken = default) =>
+            _repository.AddRevisionAsync(laboratoryId, cancellationToken);
+
+        public Task<RepositoryResult<IReadOnlyList<LabRevision>>> GetRevisionsAsync(
+            Guid laboratoryId, CancellationToken cancellationToken = default) =>
+            _repository.GetRevisionsAsync(laboratoryId, cancellationToken);
     }
 
     private sealed class TestAccounts : IAccountStatusReader
@@ -726,7 +846,7 @@ public sealed class CompetencyEndpointsTests
     private sealed class TestPublicContentReader : ILabPublicContentReader
     {
         public int ReadCalls { get; private set; }
-        public LabPublicContent? Content { get; set; } = LabPublicContent.Create(
+        public LabPublicContent? Content { get; set; } = TestLabs.NewLab(
             LabId, Course, Teacher, LabVisibilityState.Published, "Published lab", "Goal", []);
 
         public ValueTask<LabPublicContent?> GetAsync(Guid labId, CancellationToken cancellationToken = default)
@@ -754,8 +874,10 @@ public sealed class CompetencyEndpointsTests
         public int ReadCalls { get; private set; }
         public Task<IReadOnlyList<Competency>> ListAsync(CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ReadCalls++;
-            return Task.FromResult(BuiltInCompetencies.All);
+            return Task.FromResult<IReadOnlyList<Competency>>(
+                BuiltInCompetencies.All.OrderBy(competency => competency.Name).ThenBy(competency => competency.Id).ToArray());
         }
     }
 
@@ -770,21 +892,41 @@ public sealed class CompetencyEndpointsTests
         public Task<CompetencyResult<bool>> AddAsync(Guid laboratoryId, Guid competencyId, CancellationToken cancellationToken = default)
         {
             MutationCalls++;
+            var validation = LaboratoryCompetency.Create(laboratoryId, competencyId).Status;
+            if (validation != CompetencyResultStatus.Ok)
+                return Task.FromResult(new CompetencyResult<bool>(validation));
+
+            cancellationToken.ThrowIfCancellationRequested();
             if (AddFailure is { } failure)
                 return Task.FromResult(new CompetencyResult<bool>(failure));
+            if (!BuiltInCompetencies.All.Any(competency => competency.Id == competencyId))
+                return Task.FromResult(new CompetencyResult<bool>(CompetencyResultStatus.CompetencyNotFound));
 
             return Task.FromResult(new CompetencyResult<bool>(CompetencyResultStatus.Ok, _links.Add((laboratoryId, competencyId))));
         }
         public Task<CompetencyResult<bool>> RemoveAsync(Guid laboratoryId, Guid competencyId, CancellationToken cancellationToken = default)
         {
             MutationCalls++;
+            var validation = LaboratoryCompetency.Create(laboratoryId, competencyId).Status;
+            if (validation != CompetencyResultStatus.Ok)
+                return Task.FromResult(new CompetencyResult<bool>(validation));
+
+            cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(new CompetencyResult<bool>(CompetencyResultStatus.Ok, _links.Remove((laboratoryId, competencyId))));
         }
         public Task<CompetencyResult<IReadOnlyList<Competency>>> GetForLaboratoryAsync(
             Guid laboratoryId, CancellationToken cancellationToken = default)
         {
             ReadCalls++;
-            IReadOnlyList<Competency> competencies = BuiltInCompetencies.All.Where(c => _links.Contains((laboratoryId, c.Id))).ToArray();
+            if (laboratoryId == Guid.Empty)
+                return Task.FromResult(new CompetencyResult<IReadOnlyList<Competency>>(CompetencyResultStatus.InvalidLaboratoryId));
+
+            cancellationToken.ThrowIfCancellationRequested();
+            IReadOnlyList<Competency> competencies = BuiltInCompetencies.All
+                .Where(competency => _links.Contains((laboratoryId, competency.Id)))
+                .OrderBy(competency => competency.Name)
+                .ThenBy(competency => competency.Id)
+                .ToArray();
             return Task.FromResult(new CompetencyResult<IReadOnlyList<Competency>>(CompetencyResultStatus.Ok, competencies));
         }
     }

@@ -2,11 +2,10 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Services.Audit;
+using Platform.Laboratories.Infrastructure.Persistence;
 namespace Platform.Api.Modules.Identity.RateLimiting;
 
 /// <summary>
@@ -24,25 +23,8 @@ public static class IdentityRateLimitingExtensions
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<IdentityRateLimitOptions>, IdentityRateLimitOptionsValidator>();
 
-        // X-Forwarded-For se prihvata ISKLJUČIVO od eksplicitno navedenih proxy-ja.
-        // Bez toga bi napadač slao lažnu adresu u svakom zahtevu i zaobišao limiter.
-        services.AddOptions<ForwardedHeadersOptions>()
-            .Configure<IOptions<IdentityRateLimitOptions>>((forwarded, rateLimit) =>
-            {
-                forwarded.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-                forwarded.ForwardLimit = 1; // uzima se samo adresa koju je dopisao naš proxy
-                forwarded.KnownProxies.Clear();
-                forwarded.KnownIPNetworks.Clear(); // podrazumevano veruje loopback-u; ovde ništa nije implicitno
-                foreach (var proxy in rateLimit.Value.KnownProxies)
-                    if (IPAddress.TryParse(proxy, out var address)) forwarded.KnownProxies.Add(address);
-                foreach (var network in rateLimit.Value.KnownNetworks)
-                    if (System.Net.IPNetwork.TryParse(network, out var parsed)) forwarded.KnownIPNetworks.Add(parsed);
-
-                // Pažnja: kada su obe liste prazne, ForwardedHeadersMiddleware NE proverava izvor
-                // i prihvata header od bilo koga. Zato bez podešenog proxy-ja potpuno isključujemo obradu.
-                if (forwarded.KnownProxies.Count == 0 && forwarded.KnownIPNetworks.Count == 0)
-                    forwarded.ForwardedHeaders = ForwardedHeaders.None;
-            });
+        services.AddSingleton<PasswordChangeAccountRateLimiter>();
+        services.AddSingleton<BackupCodeGenerationAccountRateLimiter>();
 
         services.AddRateLimiter(limiter =>
         {
@@ -55,10 +37,12 @@ public static class IdentityRateLimitingExtensions
         return services;
     }
 
-    /// <summary>Mora se pozvati pre autentifikacije i mapiranja endpointa.</summary>
+    /// <summary>
+    /// Mora se pozvati pre autentifikacije i mapiranja endpointa. Ključ brojača je IP adresa konekcije;
+    /// headeri kao <c>X-Forwarded-For</c> se ne čitaju, pa ih klijent ne može iskoristiti za nove pokušaje.
+    /// </summary>
     public static WebApplication UseIdentityRateLimiting(this WebApplication app)
     {
-        app.UseForwardedHeaders(); // prvo: RemoteIpAddress postaje stvarna adresa klijenta
         app.UseRouting();          // limiter mora da vidi endpoint da bi znao koja politika važi
         app.UseRateLimiter();
         return app;
@@ -134,38 +118,34 @@ public static class IdentityRateLimitingExtensions
         // The rejection has happened even if the client disconnects. Bound the audit attempt
         // independently of RequestAborted; an unavailable writer must not change the 429.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-        Task? write = null;
-        try
+        var scopeResult = await PersistenceOperation.RunAsync(() =>
+            Task.FromResult(http.RequestServices.GetRequiredService<IServiceScopeFactory>()));
+        if (scopeResult is not PersistenceResult<IServiceScopeFactory>.Success scopes)
         {
-            write = WriteInScopeAsync(http.RequestServices.GetRequiredService<IServiceScopeFactory>(),
-                audit, correlation, timeout.Token);
-            await write.WaitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            logger.LogError("Throttled {Kind} audit timed out. CorrelationId={CorrelationId}", audit.Kind, correlation);
-        }
-        catch (Exception)
-        {
-            // Provider exception text may contain sensitive data.
             logger.LogError("Throttled {Kind} audit unavailable. CorrelationId={CorrelationId}", audit.Kind, correlation);
+            return;
         }
-        finally
+        // This operation observes even a late failure after the response deadline has passed.
+        var write = WriteObservedInScopeAsync(scopes.Value, audit, correlation, timeout.Token);
+        var completion = await PersistenceOperation.RunAsync(() => write.WaitAsync(timeout.Token));
+        if (completion is not PersistenceResult<PersistenceResult<bool>>.Success { Value: PersistenceResult<bool>.Success })
         {
-            if (write is { IsCompleted: false })
-                _ = write.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+            if (timeout.IsCancellationRequested)
+                logger.LogError("Throttled {Kind} audit timed out. CorrelationId={CorrelationId}", audit.Kind, correlation);
+            else
+                logger.LogError("Throttled {Kind} audit unavailable. CorrelationId={CorrelationId}", audit.Kind, correlation);
         }
 
-        static async Task WriteInScopeAsync(IServiceScopeFactory scopes, ThrottledRequestAudit audit,
-            string correlation, CancellationToken ct)
-        {
-            // The task owns its scope until the writer finishes, even if an adapter ignores
-            // cancellation and outlives the response. It never retains the HttpContext.
-            await using var scope = scopes.CreateAsyncScope();
-            await audit.Write(scope.ServiceProvider.GetRequiredService<IdentityAuditProducer>(), correlation, ct);
-        }
+        static Task<PersistenceResult<bool>> WriteObservedInScopeAsync(IServiceScopeFactory scopes, ThrottledRequestAudit audit,
+            string correlation, CancellationToken ct) =>
+            PersistenceOperation.RunAsync(async () =>
+            {
+                // The task owns its scope until the writer finishes, even if an adapter ignores
+                // cancellation and outlives the response. It never retains the HttpContext.
+                await using var scope = scopes.CreateAsyncScope();
+                await audit.Write(scope.ServiceProvider.GetRequiredService<IdentityAuditProducer>(), correlation, ct);
+                return true;
+            });
     }
 
     /// <summary>

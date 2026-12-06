@@ -26,7 +26,7 @@ Zajednički zahtevi koje deo pokriva: SEC-01 (serverska autorizacija, nema IDOR-
   - Redosled: prvo nazivi koji počinju upitom, zatim abecedno; najviše 50 rezultata (`truncated: true` kad ih ima više).
   - Frontend: panel „Pretraga laboratorija” (oznaka LAB-05) u `LabsSection`, ispod forme za kreiranje i prikaza.
 - **Proširenje LAB-05:** kombinovanje postojeće težine, tipa i oznaka, uklanjanje pojedinačnih izbora i reset svih filtera opisani su u [LAB-05-filtering.md](LAB-05-filtering.md). Tekst naziva je sada opcion: prazan upit vraća dostupne laboratorije koje zadovoljavaju izabrane filtere, a bez filtera sve dostupne laboratorije, uz isti limit rezultata.
-- **Granica odgovornosti:** LAB-02 definiše i čuva osobine; LAB-05 ih samo čita preko postojećeg `ILaboratoryMetadataStore.GetAsync`. Ne menja model, enum vrednosti, validaciju, skladište ni migracije LAB-02, niti pravila Identity/Access modula. Raniji primeri i rezultati testova u ovom dokumentu opisuju prethodne faze pretrage po nazivu; aktuelni ugovor za opcioni naziv i filtere je u povezanom dokumentu.
+- **Granica odgovornosti:** LAB-02 definiše i čuva osobine; LAB-05 ih čita preko užeg ugovora `ILaboratoryMetadataReader.GetAsync`, koji nasleđuje postojeći `ILaboratoryMetadataStore`. Model, enum vrednosti i migracije LAB-02 ostaju isti. Raniji primeri i rezultati testova u ovom dokumentu opisuju prethodne faze pretrage po nazivu; aktuelni ugovor za opcioni naziv i filtere je u povezanom dokumentu.
 - **Ugovori sa drugim delovima:**
 
 | Veza | Svrha | Stanje |
@@ -34,10 +34,29 @@ Zajednički zahtevi koje deo pokriva: SEC-01 (serverska autorizacija, nema IDOR-
 | `IIdentityContext` (lokalni port LAB modula) | ko je pozivalac | razvoj: `FakeIdentityContext` (`X-Test-User`); van Development-a `AnonymousIdentityContext` |
 | `IAccessDecision` (lokalni port LAB modula) | (1) sme li se pretraga pozvati: radnja `laboratory.search`; (2) sme li pozivalac da čita **svaku konkretnu** laboratoriju: radnja `laboratory.read` sa ID-em laboratorije | razvoj: `FakeAccessDecision`; van Development-a `DenyAllAccessDecision`. Planiran adapter na `Platform.Access` (predlog u `LAB-01-LAB-07.md`) |
 | `ICourseMembership` + `LabOpenPolicy` (postojeći ugovori) | isto pravilo konteksta kursa kao pri otvaranju laboratorije | LAB-05 čita članstvo za sačuvani `CourseId`, primenjuje postojeću odluku i dodatno proverava `laboratory.read`; ne menja pravila članstva |
-| `ILaboratoryRepository.ListAsync` | izvor laboratorija | koristi se postojeći ugovor bez izmena (radi i sa `InMemory` i sa `Postgres` adapterom) |
+| `ILaboratoryListing.ListAsync` | izvor laboratorija za pretragu | uži ugovor koji nasleđuje `ILaboratoryRepository`; DI prosleđuje postojeći adapter |
 | Frontend `api/labs.ts` → `searchLabs` | jedino mesto za poziv pretrage | prevodi `INVALID_QUERY`, 401, 403 i greške mreže u naše poruke |
 
 - **Stanje implementacije:** endpoint, servis, pravila upita, frontend panel i testovi su implementirani. Pretraga se radi u servisu nad `ListAsync` (dovoljno za KT1). Spuštanje upita u bazu je naredni korak koji zahteva dogovor sa timom za skladište, a provera prava po laboratoriji ostaje u servisu.
+
+## Podela odgovornosti i obrazac rezultata
+
+`LaboratorySearchEndpoints` vezuje parametre zahteva i prevodi rezultate u HTTP odgovore. `LaboratorySearchService` poredi nazive, primenjuje filtere, rangira rezultate i ograničava njihov broj. `LaboratorySearchOptionsService` zasebno sastavlja ponuđene vrednosti filtera. Oba servisa koriste `LaboratorySearchAccess` za proveru radnji i izbor dostupnih laboratorija, uz zajednički `LaboratoryReadAccess` za članstvo i objavljenost. `LabSearchFilterCatalog` objedinjuje definicije parametara, pravila podudaranja i izvore opcija.
+
+Ova podela razdvaja razloge za izmenu klasa (SRP), omogućava dodavanje definicije filtera bez novih grana u servisima (OCP) i sužava potrebne ugovore na čitanje (ISP). Zavisnosti se prosleđuju kroz konstruktore i DI registraciju (DIP). Postojeći adapteri ostaju upotrebljivi kroz uže ugovore; test zamene poštuju iste ishode (LSP).
+
+Po uzoru na IDN-05, asinhrone operacije koriste postojeći `PersistenceOperation` da završetak zavisnosti prevedu u eksplicitan rezultat. `LabTitleSearch.TryFold` vraća `false` za `null`, neuparene UTF-16 surrogate ili U+FFFE. Odsutan ili prazan `q` ostaje dozvoljen na nivou pretrage; neispravan neprazan upit daje `InvalidQuery`, a neispravan naslov iz izvora `Unavailable`.
+
+| Rezultat | HTTP ponašanje |
+| --- | --- |
+| `Ok` | `200` sa rezultatima ili opcijama |
+| `InvalidQuery` | `400 INVALID_QUERY` |
+| `Unauthenticated` / `Forbidden` | `401` / `403` |
+| `FiltersUnavailable` | `503 FILTERS_UNAVAILABLE` za zahtev sa filterima bez izvora metapodataka |
+| `Unavailable` | Generički `500` sa `traceId`, bez delimičnih rezultata i internih detalja |
+| `Canceled` | `499`, bez delimičnih rezultata; kod prekinute veze klijent možda neće primiti odgovor |
+
+Spoljna biblioteka i dalje može da baci izuzetak; aplikaciona granica ga pretvara u neuspešan rezultat. Trenutno se za taj neuspeh loguju generička poruka i `traceId`, bez izvornog izuzetka, što ograničava dijagnostiku.
 
 ## Razvojni demo pretrage
 
@@ -81,7 +100,7 @@ Ključno pravilo: **laboratorija je u rezultatu pretrage samo ako bi je isti kor
 
 ## Dijagram arhitekture
 
-Puna strelica označava postojeću vezu, isprekidana planiranu integraciju.
+Prikaz je usmeren na osnovnu arhitekturu pretrage. Puna strelica označava postojeću vezu, isprekidana planirani adapter za lokalni LAB port. Dijagrami su zadržani iz prethodne verzije i još prikazuju stare nazive `SafeErrors`, `Fold` i šire skladišne ugovore. Aktuelna podela i obrada rezultata opisane su u odeljku „Podela odgovornosti i obrazac rezultata“.
 
 ```mermaid
 flowchart TB
@@ -91,13 +110,13 @@ flowchart TB
     SEARCH --> API["api/labs.ts: searchLabs()<br/>URLSearchParams, poznati kodovi grešaka"]
   end
 
-  API -->|"GET /api/laboratories/search?q="| ROUTES
+  API -->|"GET /api/laboratories/search"| ROUTES
 
   subgraph BE["Platform.Api / Modules/Laboratories"]
     ROUTES["LaboratoriesEndpoints<br/>GET /search (i /api/labs/search)"]
     SAFE["SafeErrors<br/>genericki 500 + traceId"]
     FILTER["AccessCheckFilter<br/>RequireLabAccess(laboratory.search): 401/403"]
-    QUERY["čitanje parametra q<br/>tačno jedna vrednost (400)"]
+    QUERY["Čitanje opcionog q i filtera<br/>400 za neispravne parametre"]
     SVC["LaboratorySearchService<br/>provera prava po laboratoriji, poređenje, redosled, limit 50"]
     TERM["LabTitleSearch<br/>validacija upita, Fold: mala slova, bez kvačica"]
     VIS["LabOpenPolicy + ICourseMembership<br/>(postojeće pravilo otvaranja)"]
@@ -120,40 +139,47 @@ flowchart TB
 
 ## DFD sa granicom poverenja klijent–server
 
+Ulaz i izlaz predstavljaju isti klijent pretrage. Oznake P i D označavaju procese i logička skladišta.
+
 ```mermaid
-flowchart LR
-  U["Korisnik<br/>(nepouzdana zona)"] -->|"tekst pretrage"| FE
+flowchart TB
+  C["Klijent pretrage · zahtev<br/>LabSearch / api/labs.ts"]
+  R["Klijent pretrage · odgovor"]
 
-  subgraph CLIENT["Klijent: nepouzdana zona"]
-    FE["LabSearch + api/labs.ts<br/>šalje q i X-Test-User"]
+  subgraph SERVER["Serverska granica poverenja · LAB-05"]
+    P1(["P1 · Proveri identitet<br/>i laboratory.search"])
+    P2(["P2 · Validiraj i normalizuj kriterijume<br/>Proveri dostupnost aktivnih filtera"])
+    P3(["P3 · Utvrdi vidljivost po laboratoriji<br/>laboratory.read i LabOpenPolicy"])
+    P4(["P4 · Uporedi naziv<br/>i primeni aktivne LAB-02 filtere"])
+    P5(["P5 · Sortiraj i pripremi odgovor<br/>Najviše 50 stavki"])
+    D1[("D1 · Laboratorije<br/>ILaboratoryRepository")]
+    D2[("D2 · LAB-02 metapodaci<br/>ILaboratoryMetadataStore")]
+    D3[("D3 · Serverski log pretrage")]
+
+    P1 -->|"Identitet pozivaoca i parametri zahteva"| P2
+    P1 -->|"Odbijanje: radnja, korisnik i razlog"| D3
+    P2 -->|"Identitet, ključ naziva i validirani filteri"| P3
+    D1 -->|"Zapisi laboratorija iz ListAsync"| P3
+    P3 -->|"Dostupne laboratorije, kriterijumi i ID pozivaoca"| P4
+    P4 -->|"ID dostupne laboratorije čiji naziv odgovara (uz aktivne filtere)"| D2
+    D2 -->|"Težina, tip i oznake, ako postoje"| P4
+    P4 -->|"Pogoci, ključ naziva i ID pozivaoca"| P5
+    P5 -->|"ID pozivaoca, dužina ključa, broj rezultata i truncated"| D3
   end
 
-  subgraph SERVER["Server: granica poverenja"]
-    P1(("1. Identitet<br/>IIdentityContext"))
-    P2(("2. Sme li pretragu<br/>laboratory.search"))
-    P3(("3. Validacija upita<br/>jedan q, 1–200 znakova,<br/>bez kontrolnih znakova"))
-    P4(("4. Filtriranje po pravima<br/>LabOpenPolicy + članstvo +<br/>laboratory.read po laboratoriji"))
-    P5(("5. Poređenje naziva<br/>Fold, redosled, limit 50"))
-    D1[("Laboratorije<br/>ILaboratoryRepository")]
-    LOG[("Serverski log<br/>pozivalac, dužina upita,<br/>broj rezultata (bez upita)")]
+  C -->|"GET /search · opcioni q, difficulty, type, tag i ulaz identiteta"| P1
+  P1 -->|"401 ili 403 · odbijanje"| R
+  P2 -->|"400 INVALID_QUERY ili<br/>503 FILTERS_UNAVAILABLE"| R
+  P5 -->|"200 · items, truncated"| R
 
-    P1 -->|"subjekat ili anoniman"| P2
-    P2 -->|"dozvoljeno"| P3
-    P3 -->|"ključ upita"| P4
-    D1 -->|"sve laboratorije (ListAsync)"| P4
-    P4 -->|"samo dozvoljene laboratorije"| P5
-    P5 -->|"metapodaci"| LOG
-    P2 -->|"odbijanje i razlog"| LOG
-  end
-
-  FE ==>|"HTTP GET preko granice poverenja"| P1
-  P1 -->|"401"| FE
-  P2 -->|"401 / 403"| FE
-  P3 -->|"400 INVALID_QUERY"| FE
-  P5 -->|"200 items, truncated"| FE
+  style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
 ```
 
-Sve što dolazi preko granice poverenja je nepouzdano: parametar `q`, eventualni dodatni parametri i `X-Test-User`. Tuđe laboratorije se uklanjaju **pre** poređenja naziva, pa nijedan podatak o njima ne stiže do koraka 5 ni do odgovora. Upit se ne vraća klijentu u poruci o grešci i ne upisuje se u log.
+Parametri zahteva i razvojni ulaz identiteta (`X-Test-User` u Development-u) proveravaju se na serveru. P3 koristi sačuvani kurs, `ICourseMembership` i, za studenta, objavljeni sadržaj iz `ILabPublicContentReader`. Do poređenja naziva i čitanja metapodataka stižu samo laboratorije koje je korisniku dozvoljeno da čita.
+
+P4 čita LAB-02 metapodatke samo uz aktivan filter po težini, tipu ili oznaci, i to tek kada i naziv zadovolji kriterijum. Bez konfigurisanog skladišta takav zahtev dobija `503 FILTERS_UNAVAILABLE`, a osnovna pretraga ostaje dostupna. Zaseban tok za `GET /search/filters` prikazan je u [LAB-05-filtering.md](LAB-05-filtering.md#dfd-pretraga-opcije-i-provera-pristupa).
+
+P1 pre vraćanja `401` ili `403` beleži radnju, korisnika i razlog odbijanja u serverski log. Kod neočekivanog neuspeha granica `LaboratorySearchEndpoints` prevodi rezultat u generički `500` sa `traceId`. LAB-05 rute imaju svoj filter za završetak operacije, dok `SafeErrors` ostaje na ostalim LAB rutama. Tekst upita nije u odgovoru o grešci ni u logu pretrage.
 
 ## Model pretnji: imovina → zloupotreba → kontrola → test
 
@@ -163,10 +189,10 @@ Sve što dolazi preko granice poverenja je nepouzdano: parametar `q`, eventualni
 | Nacrti pred studentima (LAB-04) | student pretragom otkrije nacrt | student može da pronađe samo objavljeni naslov laboratorije koju sme da otvori | `Search_WhenStudentSearches_DoesNotSeeDrafts`, `Search_WhenStudentIsEnrolled_ReturnsOnlyPublishedCourseLabWithPublicTitle` |
 | Doslednost prava | pretraga pokaže nešto što se ne može otvoriti | zajedničko pravilo vidljivosti i ista radnja čitanja | `Search_EveryResultCanBeOpenedBySameCaller`, `Search_ChecksReadPermissionForEachLaboratory` |
 | Razvojni identitet | `X-Test-User: marko:Teacher` u produkciji | fake samo u Development-u; drugde `Anonymous` + `DenyAll` | `OutsideDevelopment_TestTeacherHeaderDoesNotGrantSearch` |
-| Integritet upita | `?q=a&q=b`, prazan, predug ili upit sa `\n`/`\0` | tačno jedan `q`, 1–200 znakova posle `Trim()`, kontrolni znakovi se odbijaju | `Search_WithMissingBlankOrInvalidQuery_Returns400WithoutInternalDetails`, `LabTitleSearchTests` |
+| Integritet upita | Više vrednosti za `q`, nepoznati parametri, predug upit ili kontrolni znakovi | `q` je opcion i može biti prazan. Neprazan tekst ima do 200 znakova posle `Trim()`, a filteri koriste dozvoljene parametre i vrednosti. | `Search_WithInvalidQuery_Returns400WithoutInternalDetails`, `LaboratoryFilterHttpTests` |
 | Svi zapisi | „džoker” upit (`%`, `*`, `' OR '1'='1`) vrati sve | upit je običan podniz, nije SQL ni šablon | `Search_WithWildcardOrInjectionLikeText_TreatsItAsPlainText`, `Search_WithInjectionLikeQuery_...` |
 | Prikaz u browseru (XSS) | naslov `<img onerror=...>` izvrši skriptu | JSON odgovor; React prikazuje naslov kao tekst, bez `dangerouslySetInnerHTML` | `Search_HtmlInTitle_IsReturnedAsJsonData`, `LabSearch.test.tsx` „HTML u nazivu se prikazuje kao tekst” |
-| Interni detalji servera | greška skladišta otkrije connection string ili stack trace | `SafeErrors`: generički 500 + `traceId` | `Search_WhenStorageFails_Returns500WithoutInternalDetails` |
+| Interni detalji servera | greška skladišta otkrije connection string ili stack trace | Rezultat `Unavailable` i HTTP granica: generički 500 + `traceId` | `Search_WhenStorageFails_Returns500WithoutInternalDetails` |
 | Resursi servera | ogroman odgovor za širok upit | najviše 50 rezultata, `truncated` | `Search_ReturnsAtMostMaxResultsAndMarksTruncated` |
 | Rezultati prethodnog korisnika | posle promene korisnika na ekranu ostanu tuđi rezultati | `LabSearch` briše rezultate pri promeni korisnika i posle odbijanja | `LabSearch.test.tsx` „promena korisnika briše rezultate”, „posle odbijanja (401)…” |
 | Identitet autora | rezultati pretrage otkriju interni ID drugog korisnika | stavka pretrage (`LaboratorySearchItem`) nema `createdBy` | `Search_ResultsDoNotExposeAuthorId` |
@@ -179,7 +205,7 @@ Sve što dolazi preko granice poverenja je nepouzdano: parametar `q`, eventualni
 ## Bezbednosni zahtevi
 
 - **Provere na serveru:** ruta ima `RequireLabAccess(laboratory.search)` (401/403 pre servisa). Servis ponovo proverava identitet i za svaku laboratoriju traži `laboratory.read` od `IAccessDecision` sa ID-em te laboratorije. Frontend ne filtrira po pravima; on samo prikazuje ono što server vrati (specifikacija, pogl. 1: „Klijentski interfejs nije bezbednosna granica”).
-- **Validacija ulaza:** parametar `q` se čita ručno: tačno jedna vrednost, posle `Trim()` od 1 do 200 znakova (najduži dozvoljeni naslov), bez ijednog kontrolnog znaka. Inače `400 INVALID_QUERY` sa fiksnom porukom koja ne ponavlja upit.
+- **Validacija ulaza:** `q` se može pojaviti najviše jednom i može biti prazan. Neprazan tekst ima do 200 znakova posle `Trim()` i ne sme sadržati kontrolne znakove. Pravila za `difficulty`, `type` i ponovljeni `tag` opisana su u [ugovoru o filterima](LAB-05-filtering.md#http-ugovor). Neispravan unos daje `400 INVALID_QUERY` bez teksta upita.
 - **Osetljivi podaci:** odgovor ne sadrži tuđe laboratorije ni broj tuđih pogodaka. Stavka rezultata nema interni ID autora. Odgovor se ne kešira (`Cache-Control: no-store`). Log beleži pozivaoca, dužinu upita i broj rezultata, ali ne i sam upit (proizvoljan korisnički tekst).
 - **Odbijanje u slučaju greške:** ako provera prava za bilo koju laboratoriju ne uspe, pretraga se prekida i ne vraća delimične rezultate; klijent dobija generički 500 sa `traceId`.
 - **Poznata ograničenja:**
@@ -191,12 +217,14 @@ Sve što dolazi preko granice poverenja je nepouzdano: parametar `q`, eventualni
 ## Dokaz rada
 
 - **Fajlovi (backend):**
-  - `backend/Platform.Api/Modules/Laboratories/Application/LaboratorySearchService.cs` (slučaj upotrebe, provera prava po laboratoriji, redosled, limit)
+  - `backend/Platform.Api/Modules/Laboratories/Application/LaboratorySearchService.cs` (pretraga, redosled, limit i rezultat operacije)
+  - `backend/Platform.Api/Modules/Laboratories/Application/LaboratorySearchAccess.cs` i `LaboratoryReadAccess.cs` (radnje, članstvo i objavljenost)
+  - `backend/Platform.Api/Modules/Laboratories/Application/LaboratorySearchOptionsService.cs` i `LabSearchFilterCatalog.cs` (opcije i definicije filtera)
   - `backend/Platform.Api/Modules/Laboratories/Application/LabTitleSearch.cs` (validacija upita i normalizacija)
   - `backend/Platform.Api/Modules/Laboratories/Application/LaboratoryVisibility.cs` (zajedničko pravilo vidljivosti; `LaboratoryService` ga sada koristi umesto privatne metode, bez promene ponašanja)
   - `backend/Platform.Api/Modules/Laboratories/Application/LabActions.cs` (`laboratory.search`)
   - `backend/Platform.Api/Modules/Laboratories/Infrastructure/FakeAccessDecision.cs` (politika za `laboratory.search`)
-  - `backend/Platform.Api/Modules/Laboratories/Api/LaboratoriesEndpoints.cs` (ruta `GET /search`), `LaboratoryContracts.cs` (`LaboratorySearchResponse`, `INVALID_QUERY`)
+  - `backend/Platform.Api/Modules/Laboratories/Api/LaboratorySearchEndpoints.cs` (rute `GET /search` i `GET /search/filters`, mapiranje rezultata), `LaboratoryContracts.cs` (`LaboratorySearchResponse`, `INVALID_QUERY`)
   - `backend/Platform.Api/Modules/Laboratories/LaboratoriesModule.cs` (registracija servisa)
 - **Fajlovi (frontend):** `frontend/src/api/labs.ts` (`searchLabs`), `frontend/src/components/labs/LabSearch.tsx`, `labSearch.css`, `LabsSection.tsx` (novi panel).
 - **Testovi:**
@@ -210,7 +238,7 @@ dotnet test backend/SecurityLab.slnx --configuration Release
 cd frontend; npm ci; npm run build; npm test
 ```
 
-- **Ručna demonstracija** (Development, API na portu 5080):
+- **Istorijska ručna demonstracija** (5. novembar 2026, pre uvođenja opcionog `q` i provere sačuvanog kursa):
 
 ```powershell
 $env:ASPNETCORE_ENVIRONMENT = 'Development'

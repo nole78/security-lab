@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Platform.Audit.Contracts;
 using Platform.LabVisibility.Contracts;
+using Platform.LabVisibility.Domain;
 
 namespace Platform.LabVisibility.Infrastructure.Auditing;
 
@@ -31,6 +32,8 @@ public static partial class LabVisibilityAuditMapping
             ["published"] = (AuditOutcome.Denied, ReasonCodes.LabPublished),
             ["not_found"] = (AuditOutcome.Failure, ReasonCodes.NotFound),
             ["invalid"] = (AuditOutcome.Failure, ReasonCodes.Invalid),
+            // ADR-004: upis nije izvršen jer baza nije dostupna.
+            ["unavailable"] = (AuditOutcome.Failure, ReasonCodes.Unavailable),
 
             // AUT-07-2: odbijena promena stanja objave (ApplyLabPublication). Denied, jer je pokušaj odbijen pravilom.
             ["key_incomplete"] = (AuditOutcome.Denied, ReasonCodes.KeyIncomplete),
@@ -45,6 +48,7 @@ public static partial class LabVisibilityAuditMapping
         public const string LabPublished = "lab_published";
         public const string NotFound = "not_found";
         public const string Invalid = "invalid";
+        public const string Unavailable = "unavailable";
         public const string KeyIncomplete = "key_incomplete";
         public const string InvalidTransition = "invalid_transition";
         public const string StateChanged = "state_changed";
@@ -60,14 +64,12 @@ public static partial class LabVisibilityAuditMapping
 
     // courseId dolazi samo iz pouzdanog izvora (LabPublicContent.CourseId), nikad iz zahteva;
     // null kad laboratorija nije poznata.
-    public static AuditEventDraft ToDraft(LabVisibilityAuditEvent auditEvent, Guid? courseId = null)
+    // #323: nepoznata radnja je očekivan neuspeh (Failure), ne izuzetak. Kod ne sadrži vrednost radnje.
+    public static LabVisibilityResult<AuditEventDraft> ToDraft(LabVisibilityAuditEvent auditEvent, Guid? courseId = null)
     {
-        ArgumentNullException.ThrowIfNull(auditEvent);
-
         if (!IsKnownAction(auditEvent.Action))
         {
-            // Poruka namerno ne sadrži vrednost radnje.
-            throw new ArgumentException("Unknown LabVisibility action.", nameof(auditEvent));
+            return new LabVisibilityResult<AuditEventDraft>.Failure(LabVisibilityErrorCodes.UnknownAuditAction);
         }
 
         var (outcome, reasonCode) = MapOutcome(auditEvent.Outcome);
@@ -83,18 +85,16 @@ public static partial class LabVisibilityAuditMapping
             details["reasonCode"] = reasonCode;
         }
 
-        return new AuditEventDraft(
+        return new LabVisibilityResult<AuditEventDraft>.Success(new AuditEventDraft(
             AuditEventTypes.LabVisibilityAccessed,
             outcome,
             CourseId: courseId,
-            Details: details);
+            Details: details));
     }
 
     // Akter je subjekat koji je naš kod već dobio iz sesije ili od odluke o pristupu, nikad iz zahteva.
     public static AuditContext ToContext(LabVisibilityAuditEvent auditEvent)
     {
-        ArgumentNullException.ThrowIfNull(auditEvent);
-
         var actor = auditEvent.ActorId switch
         {
             null => AuditActor.Anonymous,

@@ -1,4 +1,5 @@
 using Platform.Access.Domain.Models;
+using Platform.LabVisibility.Domain;
 
 namespace Platform.LabVisibility.Application.EvaluatorKeys;
 
@@ -34,17 +35,22 @@ public enum SaveEvaluatorKeyOutcome
     Published,
 
     // 400: ključ ne prolazi validaciju; telo nosi samo ErrorCode, nikad poslat odgovor.
-    Invalid
+    Invalid,
+
+    // 503: skladište trenutno nije dostupno (ADR-004); telo nosi samo kod. Upis treba ponoviti:
+    // ako je pao pre potvrde transakcije, stari ključ je ostao; ako je pao tokom potvrde, ishod je nepoznat.
+    Unavailable
 }
 
 // Kodovi greške za Invalid. Klijent dobija samo kod, nikad tekst odgovora.
+// Vrednosti dolaze iz LabVisibilityErrorCodes (#323: kodovi na jednom mestu).
 public static class SaveEvaluatorKeyErrors
 {
-    public const string UnknownTask = "key.unknown_task";
-    public const string MissingTask = "key.missing_task";
-    public const string DuplicateTask = "key.duplicate_task";
-    public const string EmptyAnswer = "key.empty_answer";
-    public const string AnswerTooLong = "key.answer_too_long";
+    public const string UnknownTask = LabVisibilityErrorCodes.UnknownTask;
+    public const string MissingTask = LabVisibilityErrorCodes.MissingTask;
+    public const string DuplicateTask = LabVisibilityErrorCodes.DuplicateTask;
+    public const string EmptyAnswer = LabVisibilityErrorCodes.EmptyAnswer;
+    public const string AnswerTooLong = LabVisibilityErrorCodes.AnswerTooLong;
 }
 
 public sealed record SaveEvaluatorKeyResult(SaveEvaluatorKeyOutcome Outcome, string? ErrorCode = null);
