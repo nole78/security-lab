@@ -7,22 +7,13 @@ namespace Laboratories.Tests;
 public class LaboratoryMetadataRegistrationTests
 {
     [Test]
-    public void NullBuilder_ReturnsFailure()
-    {
-        var result = LaboratoryMetadataEndpoints.MapLaboratoryMetadataEndpoints(null);
-
-        Assert.That(result.IsSuccess, Is.False);
-        Assert.That(result.Error, Is.EqualTo("endpoint_route_builder_required"));
-    }
-
-    [Test]
     public async Task MissingStorage_LeavesRoutesUnmapped()
     {
         await using var app = WebApplication.CreateBuilder().Build();
 
         var result = app.MapLaboratoryMetadataEndpoints();
 
-        Assert.That(result.IsSuccess, Is.True);
+        Assert.That(result, Is.SameAs(app));
         Assert.That(((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources,
             Is.Empty);
     }

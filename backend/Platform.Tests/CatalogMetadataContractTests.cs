@@ -136,6 +136,9 @@ public sealed class CatalogMetadataContractTests
 
         using var response = await client.SendAsync(request);
 
+        Assert.That(((TestSessionManager)factory.Services.GetRequiredService<ISessionManager>()).UnexpectedCalls,
+            Is.Zero, "Reading the catalogue must not revoke or enumerate sessions.");
+
         // Expected results are explicit, independent of the production visibility policy.
         var visible = role == CourseRole.Teacher ||
             (role == CourseRole.Student && state == LabVisibilityState.Published);
@@ -198,6 +201,9 @@ public sealed class CatalogMetadataContractTests
 
     private sealed class TestSessionManager : ISessionManager
     {
+        private int unexpectedCalls;
+        public int UnexpectedCalls => Volatile.Read(ref unexpectedCalls);
+
         public Task<ValidateSession?> ValidateAsync(
             string token,
             CancellationToken ct = default)
@@ -216,19 +222,28 @@ public sealed class CatalogMetadataContractTests
         public Task<int> RevokeAllForUser(
             Guid userId,
             string reason,
-            CancellationToken ct = default) =>
-            throw new NotSupportedException();
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref unexpectedCalls);
+            return Task.FromResult(0);
+        }
 
         public Task<bool> RevokeSession(
             Guid ownerUserId,
             Guid sessionHandle,
-            CancellationToken ct = default) =>
-            throw new NotSupportedException();
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref unexpectedCalls);
+            return Task.FromResult(false);
+        }
 
         public Task<IReadOnlyList<SessionInfo>> ListForUser(
             Guid userId,
-            CancellationToken ct = default) =>
-            throw new NotSupportedException();
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref unexpectedCalls);
+            return Task.FromResult<IReadOnlyList<SessionInfo>>(Array.Empty<SessionInfo>());
+        }
     }
 
     private sealed class ActiveTestAccounts : IAccountStatusReader
