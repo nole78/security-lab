@@ -98,6 +98,24 @@ Verified only on Windows 11 with Windows PowerShell 5.1. Linux, macOS and PowerS
 
 The seed creates its own isolated PostgreSQL container (`team21-demo-db`), applies the migrations with a deployment role and grants restricted runtime roles. It then fills the demo data through the existing Development seeders and the real API (accounts, OIB-2026 and archived OIB-2025, memberships, groups A and B, material references). The frontend is started as in step 3. Requirements, accounts, MFA and troubleshooting: [docs/team-21/README.md](docs/team-21/README.md#demo-database-startup-and-seed-start-here).
 
+### 8. Seed and run the Team 8 demos (ACC-04 / ADM-08)
+
+For the full application, follow [Getting started](#getting-started): set up `.env` and start PostgreSQL before starting the API and frontend. The Development API seeds the local Identity accounts on startup. For login on a fresh database, complete the [first-run Audit setup](#setup-first-run-on-an-empty-database).
+
+For the standalone Team 8 demos, start Docker Desktop and run the following from the repository root with .NET SDK 10 and Windows PowerShell:
+
+```powershell
+# ADM-08: course administration
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\demo-coursework-live.ps1
+
+# ACC-04: access to attempts
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\demo-coursework-live.ps1 -AttemptDemo
+```
+
+The same script starts the API, creates an isolated PostgreSQL database, applies migrations and seeds demo data automatically. ADM-08 seeds test accounts, courses and course root grants. ACC-04 seeds test accounts and uses demo course membership and a local ATT stub. The script cleans up its database and API process after the run.
+
+See the [Team 8 guide](docs/components/coursework/KT2.md) for each demo flow and its verification results.
+
 ## LAB module – running and demo (LAB-01 / LAB-07)
 
 The laboratory routes (`/api/laboratories`) accept only a real login (IDN session). The `X-Test-User` header is used only by the automated tests.
