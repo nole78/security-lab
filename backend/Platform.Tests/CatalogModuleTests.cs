@@ -28,8 +28,9 @@ public class CatalogModuleTests
         // Catalog now requires a registered metadata store. Keep the original
         // configuration-change assertions, with the minimal storage registration
         // that the real application supplies when Authoring is configured.
+        var storage = new RegistrationOnlyMetadataStore();
         if (configuredAtRegistration)
-            builder.Services.AddSingleton<ILaboratoryMetadataStore, RegistrationOnlyMetadataStore>();
+            builder.Services.AddSingleton<ILaboratoryMetadataStore>(storage);
         builder.Services.AddCatalog(builder.Configuration);
         // These tests inspect route registration without resolving database services.
         builder.Host.UseDefaultServiceProvider(options => options.ValidateOnBuild = false);
@@ -38,20 +39,36 @@ public class CatalogModuleTests
 
         app.MapCatalog(app.Configuration);
 
-        Assert.That(((IEndpointRouteBuilder)app).DataSources.Count,
-            Is.EqualTo(expectedDataSources));
+        Assert.Multiple(() =>
+        {
+            Assert.That(((IEndpointRouteBuilder)app).DataSources.Count,
+                Is.EqualTo(expectedDataSources));
+            Assert.That(storage.Calls, Is.Zero, "Route registration must not access storage.");
+        });
     }
 
     private sealed class RegistrationOnlyMetadataStore : ILaboratoryMetadataStore
     {
-        public Task<LaboratoryMetadata?> GetAsync(Guid id, CancellationToken ct = default) =>
-            throw new NotSupportedException("This test only inspects route registration.");
+        private int calls;
+        public int Calls => Volatile.Read(ref calls);
+
+        public Task<LaboratoryMetadata?> GetAsync(Guid id, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<LaboratoryMetadata?>(null);
+        }
+
+        public Task<MetadataReadResult> ReadMetadataAsync(Guid id, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(new MetadataReadResult(MetadataReadStatus.StorageUnavailable));
+        }
 
         public Task<MetadataWriteResult> SaveAsync(
             LaboratoryMetadata metadata,
             CancellationToken ct = default)
         {
-            Assert.Fail("This test only inspects route registration.");
+            Interlocked.Increment(ref calls);
 
             return Task.FromResult(
                 new MetadataWriteResult(

@@ -10,14 +10,13 @@ public sealed class CatalogService(
     ILaboratoryRepository laboratoryRepository,
     ILaboratoryMetadataStore? metadataStore = null)
 {
-    public async Task<int> GetLaboratoryCountAsync(
+    public Task<CatalogReadResult<int>> GetLaboratoryCountAsync(
         CancellationToken cancellationToken = default)
-    {
-        var laboratories = await laboratoryRepository.ListAsync(
-            cancellationToken);
-
-        return laboratories.Count;
-    }
+        => CatalogReadOperation.RunAsync(async () =>
+        {
+            var laboratories = await laboratoryRepository.ListAsync(cancellationToken);
+            return CatalogReadResult<int>.Success(laboratories.Count);
+        }, cancellationToken);
 
     public Task<CatalogReadResult<IReadOnlyList<CatalogLaboratoryResponse>>> GetCatalogAsync(
         CatalogLaboratoryFilter? filter,
@@ -48,8 +47,7 @@ public sealed class CatalogService(
                 results.Add(result.Value);
             }
 
-            return CatalogReadResult<IReadOnlyList<CatalogLaboratoryResponse>>
-                .Success(CatalogFilterService.Apply(results, filter));
+            return CatalogFilterService.Apply(results, filter);
         }, cancellationToken);
 
     public Task<CatalogReadResult<CatalogLaboratoryResponse>> GetLaboratoryAsync(

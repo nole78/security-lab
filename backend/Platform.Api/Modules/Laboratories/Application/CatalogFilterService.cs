@@ -5,12 +5,13 @@ namespace Platform.Api.Modules.Laboratories.Application;
 
 public static class CatalogFilterService
 {
-    public static IReadOnlyList<CatalogLaboratoryResponse> Apply(
-        IEnumerable<CatalogLaboratoryResponse> laboratories,
-        CatalogLaboratoryFilter filter)
+    public static CatalogReadResult<IReadOnlyList<CatalogLaboratoryResponse>> Apply(
+        IEnumerable<CatalogLaboratoryResponse>? laboratories,
+        CatalogLaboratoryFilter? filter)
     {
-        ArgumentNullException.ThrowIfNull(laboratories);
-        ArgumentNullException.ThrowIfNull(filter);
+        if (laboratories is null || filter is null)
+            return CatalogReadResult<IReadOnlyList<CatalogLaboratoryResponse>>
+                .Failure(CatalogReadStatus.InvalidInput);
 
         var query = laboratories.AsEnumerable();
 
@@ -57,6 +58,6 @@ public static class CatalogFilterService
                         StringComparison.OrdinalIgnoreCase)));
         }
 
-        return query.ToArray();
+        return CatalogReadResult<IReadOnlyList<CatalogLaboratoryResponse>>.Success(query.ToArray());
     }
 }
