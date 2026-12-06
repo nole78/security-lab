@@ -22,3 +22,6 @@ Thumbs.db
 *.pfx
 *.p12
 *.key
+
+# Local project notes
+/Skripta za projekat.docx
