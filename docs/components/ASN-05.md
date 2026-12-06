@@ -71,7 +71,7 @@ Taken from the git history of `main`.
 | Student | Statement |
 | --- | --- |
 | Đorđe Marković | I used Claude Code as help with writing code, tests, documentation and the demo script. I reviewed and tested the changes and I am responsible for explaining them. |
-| Igor Ivanović | To be filled in by the student. |
+| Igor Ivanović | I used Claude Code as help with reviewing and merging changes, writing tests and writing documentation. I reviewed and tested the changes and I am responsible for explaining them. |
 | Andrija Gradištanac | To be filled in by the student. |
 
 ## Start-attempt route (state on 6 December)
