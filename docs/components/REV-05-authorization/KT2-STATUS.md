@@ -63,6 +63,22 @@ vlasništvo nad Audit tabelama. Za integraciju se koriste javni ugovori i review
 odgovarajućih vlasnika. Za svaku buduću promjenu treba odvojeno dokazati stanje
 resursa, upis događaja, rollback i ponašanje pri ponovljenom zahtjevu.
 
+## Review dopuna — Team 21 demo prava, 6.12.2026.
+
+Review #621 otkrio je nedostajuća prava u `scripts/team21/seed-demo.ps1`:
+password login provjerava INSERT prava nad outbox tabelama čak i kada još ne
+aktivira blokadu. Team 21 Identity runtime sada dobija SELECT/INSERT nad činjenicama
+i SELECT/INSERT/UPDATE nad delivery stanjem. Ne dodaju se UPDATE/DELETE/TRUNCATE
+prava nad činjenicama. Skripta u završnoj provjeri eksplicitno provjerava ovaj profil.
+
+Svježi seed provjeren je stvarnim Windows PowerShell 5.1 pokretanjem u novoj,
+izolovanoj PostgreSQL bazi, uz stvarni API, cookie/MFA prijave i ograničene runtime
+uloge: PASS. Ponovljeno pokretanje na istoj bazi takođe je PASS, uključujući
+novu provjeru prava; postojeći nalozi i članstva nisu ponovo kreirani. Ovo je dopunska
+provjera demo/deployment skripte; produkcioni C# iz prethodne kampanje nije mijenjan.
+Logovi ostaju git-ignored u `TestResults/idn05-lockout-outbox/TestResults/outbox-validation/`
+(`team21-seed-first.log`, `team21-seed-repeat.log`).
+
 ## Završna provjera outbox dopune — 6.12.2026.
 
 Kompletna zvanična skripta `./scripts/audit/test-postgres.ps1` uspješno je završena na osnovi `2ae9d56e` + ovaj paket, Release, 6.12.2026:
