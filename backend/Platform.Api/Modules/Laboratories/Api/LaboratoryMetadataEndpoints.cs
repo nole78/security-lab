@@ -17,8 +17,6 @@ public static class LaboratoryMetadataEndpoints
     public static IEndpointRouteBuilder MapLaboratoryMetadataEndpoints(
         this IEndpointRouteBuilder app)
     {
-        ArgumentNullException.ThrowIfNull(app);
-
         // Do not expose handlers with an unresolved storage dependency.
         // The in-memory adapter is Development-only; other environments need
         // an explicitly registered adapter before these routes are available.

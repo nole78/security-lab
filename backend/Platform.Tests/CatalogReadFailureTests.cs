@@ -176,6 +176,23 @@ public sealed class CatalogReadFailureTests
 
         Assert.That(result.Status, Is.EqualTo(CatalogReadStatus.StorageUnavailable));
         Assert.That(result.Value, Is.Null);
+        Assert.That((await service.GetLaboratoryCountAsync()).Status,
+            Is.EqualTo(CatalogReadStatus.StorageUnavailable));
+    }
+
+    [Test]
+    public async Task Service_Count_PreservesCountAndReportsCancellation()
+    {
+        var repository = new InMemoryLaboratoryRepository();
+        await repository.AddAsync(NewLaboratory());
+        var service = new CatalogService(repository);
+        var counted = await service.GetLaboratoryCountAsync();
+        Assert.That(counted.IsSuccess, Is.True);
+        Assert.That(counted.Value, Is.EqualTo(1));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.That((await service.GetLaboratoryCountAsync(cancelled.Token)).Status,
+            Is.EqualTo(CatalogReadStatus.Cancelled));
     }
 
     [Test]
