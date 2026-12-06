@@ -14,17 +14,18 @@ public static class LaboratoryMetadataEndpoints
     public const int MaxBodyBytes = 32 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static IEndpointRouteBuilder MapLaboratoryMetadataEndpoints(
-        this IEndpointRouteBuilder app)
+    public static MetadataRouteRegistrationResult MapLaboratoryMetadataEndpoints(
+        this IEndpointRouteBuilder? app)
     {
-        ArgumentNullException.ThrowIfNull(app);
+        if (app is null)
+            return new(null, "endpoint_route_builder_required");
 
         // Do not expose handlers with an unresolved storage dependency.
         // The in-memory adapter is Development-only; other environments need
         // an explicitly registered adapter before these routes are available.
         if (!app.ServiceProvider.GetRequiredService<IServiceProviderIsService>()
             .IsService(typeof(ILaboratoryMetadataRepository)))
-            return app;
+            return new(app, null);
 
         app.MapGet(
             $"{BasePath}/{{id:guid}}/metadata",
@@ -222,7 +223,7 @@ public static class LaboratoryMetadataEndpoints
             .RequireAccess(AccessActions.LabDraftManage.Id, "laboratory", "id");
 
 
-        return app;
+        return new(app, null);
     }
 
     private static IResult MapValidationFailure(

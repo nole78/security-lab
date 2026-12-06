@@ -70,8 +70,8 @@ public sealed class LaboratoryMetadataCatalogTests
             Assert.Ignore("Run scripts/test-metadata-postgres.ps1 to exercise the persistent HTTP flow.");
         var settings = new NpgsqlConnectionStringBuilder(connection);
         // Never create or clean a database outside the explicitly named test namespace.
-        if (settings.Database is null || !settings.Database.StartsWith("lab02_test_", StringComparison.Ordinal))
-            throw new InvalidOperationException("LAB02_TEST_POSTGRES must name an isolated lab02_test_ database.");
+        Assert.That(settings.Database, Does.StartWith("lab02_test_"),
+            "LAB02_TEST_POSTGRES must name an isolated lab02_test_ database.");
         settings.Database += "_" + environment.ToLowerInvariant();
         await RunFlow(environment, settings.ConnectionString);
     }
@@ -131,9 +131,9 @@ public sealed class LaboratoryMetadataCatalogTests
                 var actual = new NpgsqlConnectionStringBuilder(context.Database.GetConnectionString());
                 // Validate the resolved connection, not only the environment input:
                 // Development .env/user-secrets must never redirect test DDL.
-                if (actual.Database != expected.Database || actual.Host != expected.Host ||
-                    actual.Port != expected.Port || actual.Username != expected.Username)
-                    throw new InvalidOperationException("Resolved storage does not target the isolated LAB-02 test database.");
+                Assert.That(actual.Database == expected.Database && actual.Host == expected.Host &&
+                    actual.Port == expected.Port && actual.Username == expected.Username, Is.True,
+                    "Resolved storage does not target the isolated LAB-02 test database.");
                 await context.Database.EnsureCreatedAsync();
             }
             await scope.ServiceProvider.GetRequiredService<ILaboratoryRepository>().AddAsync(
@@ -254,8 +254,22 @@ public sealed class LaboratoryMetadataCatalogTests
         public Task<ValidateSession?> ValidateAsync(string token, CancellationToken ct = default) =>
             Task.FromResult<ValidateSession?>(token == "metadata-catalog-test"
                 ? new(Guid.NewGuid(), MetadataTestData.TeacherId, AuthLevel.Active) : null);
-        public Task<int> RevokeAllForUser(Guid userId, string reason, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> RevokeSession(Guid ownerUserId, Guid sessionHandle, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<SessionInfo>> ListForUser(Guid userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<int> RevokeAllForUser(Guid userId, string reason, CancellationToken ct = default)
+        {
+            Assert.Fail("The metadata flow must not revoke sessions.");
+            return Task.FromResult(0);
+        }
+
+        public Task<bool> RevokeSession(Guid ownerUserId, Guid sessionHandle, CancellationToken ct = default)
+        {
+            Assert.Fail("The metadata flow must not revoke sessions.");
+            return Task.FromResult(false);
+        }
+
+        public Task<IReadOnlyList<SessionInfo>> ListForUser(Guid userId, CancellationToken ct = default)
+        {
+            Assert.Fail("The metadata flow must not list sessions.");
+            return Task.FromResult<IReadOnlyList<SessionInfo>>(Array.Empty<SessionInfo>());
+        }
     }
 }
