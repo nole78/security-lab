@@ -21,7 +21,7 @@ const drafts: Draft[] = [
     title: 'Pregled bezbednosnih događaja',
     goal: 'Analiza bezbednosnih događaja',
     type: 'LogAnalysis',
-    status: 'Published',
+    status: 'InReview',
   },
 ]
 
@@ -47,8 +47,9 @@ describe('AUT-01 DraftList', () => {
     expect(screen.getByText('Kontrola pristupa')).not.toBeNull()
     expect(screen.getByText('Analiza logova')).not.toBeNull()
     expect(screen.getByText('Nacrt')).not.toBeNull()
-    expect(screen.getByText('Objavljena')).not.toBeNull()
+    expect(screen.getByText('Na pregledu')).not.toBeNull()
     expect(screen.queryByText('AccessControl')).toBeNull()
+    expect(screen.queryByText('InReview')).toBeNull()
   })
 
   it('dugme za otvaranje ima jedinstven pristupačan naziv', () => {
@@ -69,5 +70,17 @@ describe('AUT-01 DraftList', () => {
 
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect(onOpen).toHaveBeenCalledWith('draft-2')
+  })
+
+  it('poziva onEdit sa ID-jem izabranog nacrta', () => {
+    const onEdit = vi.fn()
+    render(<DraftList drafts={drafts} onOpen={vi.fn()} onEdit={onEdit} />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Uredi nacrt Pristup nastavnika' }),
+    )
+
+    expect(onEdit).toHaveBeenCalledTimes(1)
+    expect(onEdit).toHaveBeenCalledWith('draft-1')
   })
 })

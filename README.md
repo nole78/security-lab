@@ -76,6 +76,8 @@ powershell -ExecutionPolicy Bypass -File scripts/labvisibility-reset.ps1
 
 It needs `.env` from step 4 and Docker Desktop. The connection string is built from `.env` only for that run and is never written to disk. Expected result: `LabVisibility reset PASS: 2 labs (4444... published, 5555... draft), 3 tasks, 3 key rows`. Details and the PostgreSQL tests: [docs/components/AUT-04-AUT-07/persistence.md](docs/components/AUT-04-AUT-07/persistence.md).
 
+The API itself uses PostgreSQL for LabVisibility only when `.env` has `ConnectionStrings__LabVisibility` (it is in `.env.example`; add it if your `.env` is older). Then the first start in Development applies the migration and seeds the demo labs, so the reset is needed only to return to a known state. Without the line the module keeps its data in memory. The full demo (accounts, steps, who explains what) is in [docs/components/AUT-04-AUT-07/demo.md](docs/components/AUT-04-AUT-07/demo.md).
+
 ### 6. Seed and demo for ACC-02/ACC-07 (Team 10)
 
 ```
@@ -84,6 +86,17 @@ powershell -ExecutionPolicy Bypass -File scripts/team10/demo.ps1
 ```
 
 The seed does not start the backend: it runs `scripts/team10/seed.sql` in the database and adds the demo courses, the teacher and the assistant. The demo signs in and checks enrollment, delegation, revocation and expiry. Before the first run, do the preparation steps in [docs/components/ACC-02-ACC-07-pokretanje.md](docs/components/ACC-02-ACC-07-pokretanje.md).
+
+### 7. Seed and demo for ACC-01/ACC-06 (Team 21)
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/team21/seed-demo.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/team21/seed-demo.ps1 -StartApi
+```
+
+Verified only on Windows 11 with Windows PowerShell 5.1. Linux, macOS and PowerShell 7 (`pwsh -NoProfile -File …`) have not been verified.
+
+The seed creates its own isolated PostgreSQL container (`team21-demo-db`), applies the migrations with a deployment role and grants restricted runtime roles. It then fills the demo data through the existing Development seeders and the real API (accounts, OIB-2026 and archived OIB-2025, memberships, groups A and B, material references). The frontend is started as in step 3. Requirements, accounts, MFA and troubleshooting: [docs/team-21/README.md](docs/team-21/README.md#demo-database-startup-and-seed-start-here).
 
 ## LAB module – running and demo (LAB-01 / LAB-07)
 
@@ -119,6 +132,15 @@ Open <http://localhost:5173/login>, then the section "Laboratorije i jezičke ve
 2. Log out and log in as **student@example.com**. The same rename is refused with `404` ("Laboratorija ne postoji ili nemate pristup"), so a student does not even learn that the laboratory exists.
 3. Without login the laboratory routes return `401`; `X-Test-User` does not grant access.
 
+### LAB-07: Serbian and English on the real server
+
+1. Prepare the data once (Docker and `.env` as above): `powershell -ExecutionPolicy Bypass -File scripts/lab07/seed.ps1`. It applies the REV and LAB-07 migrations and adds a published revision of the demo laboratory, its English translation and a draft without a translation. Expected: `LAB-07 seed PASS`. Running it again changes nothing.
+2. Add `ConnectionStrings__Laboratories` to `.env` (the script prints the exact line if it is missing) and restart the API.
+3. As **student@example.com**, open the demo laboratory in "Prikaz laboratorije": Serbian and English show the same revision and the same evaluator (`event-set-v1`), only the text differs.
+4. As **teacher@example.com**, add an English translation to the draft `07070707-0000-4000-8000-000000000002`. It is stored in PostgreSQL (it survives an API restart) and recorded in the audit log as `laboratory.translation.added`.
+
+Details: [docs/components/LAB-07-localization.md](docs/components/LAB-07-localization.md).
+
 ### Tests
 
 ```
@@ -131,7 +153,126 @@ Real session: `LaboratoriesSessionHttpTests`, `SessionIdentityAndAccessTests`. D
 
 - In Development laboratories are kept in memory: they are lost when the API restarts, and the demo laboratory is created again.
 - The "Nova laboratorija" form loads courses from ACC-01 (Team 21), which needs its own database (`ConnectionStrings__Team21`).
-- A published revision and its translation (LAB-07) need the REV database (`ConnectionStrings__Laboratories` and the REV migrations).
+- A published revision and its translation (LAB-07) need the REV database (`ConnectionStrings__Laboratories` and the REV migrations, see the REV-05 section below). `scripts/lab07/seed.ps1` applies the migrations and adds the LAB-07 demo data. Translations are stored in PostgreSQL (schema `lab_localization`).
+
+## REV-05 database and demo (REV-01 / REV-02 / REV-05)
+
+Revision review (submit, return, approve and the decision history) needs the REV database. Nothing has to be typed by hand:
+
+1. Do the LAB setup above (`.env`, `docker compose up -d db`, `scripts/audit/bootstrap-runtime.ps1`). Without the Audit runtime role login answers `503`, and an approval cannot be confirmed because its Audit record is written in the same transaction.
+2. Check that `.env` has `ConnectionStrings__Laboratories` (it is in `.env.example`; add it if your `.env` is older).
+3. Start the API with the default `Platform.Api` profile (`Development`, `LabDemo__Enabled=true`). On each start it applies the `LaboratoriesDbContext` and `RevisionSecurityDbContext` migrations and adds whatever demo data is missing. The log shows `REV-05 migrations are up to date.` and `REV-05 demo revisions are ready`.
+
+The demo seed only adds rows that do not exist, so a restart creates no duplicates and keeps your changes (an approved or returned revision stays as it is). To start over, run `docker compose down -v` (this deletes all local data, not only the REV demo) and `docker compose up -d db`, then the steps above.
+
+| Account | Password | Course grants on `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa` |
+| --- | --- | --- |
+| teacher@example.com | value of `Seed__DevelopmentPassword` in `.env` | all seven `revision.*` actions |
+| teacher2@example.com | value of `Seed__DevelopmentPassword` in `.env` | all seven `revision.*` actions |
+
+Both are teachers, so the first login asks them to set up MFA (US-19). The demo course requires an independent approver.
+
+| Revision | Author | State | What to show |
+| --- | --- | --- | --- |
+| `e2000000-0000-4000-8000-000000000001` | teacher2 | In review | teacher@ finds it under "Na čekanju" and returns it with a reason or approves it |
+| `e2000000-0000-4000-8000-000000000002` | teacher@ | In review | teacher@ gets no approve button: the course requires another approver. A direct approve request is refused with `403 forbidden` and the revision stays in review |
+| `e2000000-0000-4000-8000-000000000003` | teacher@ | Draft | "Moje revizije" with "Predaj na pregled" |
+| `e2000000-0000-4000-8000-000000000004` | teacher@ | Published | history: submitted, returned with a reason, submitted again, approved by teacher2 as revision 1 |
+
+Open <http://localhost:5173/access-demo> after login. The seeded history has no Audit records; every decision made in the demo is audited. Tests: `RevisionReviewDemoSeedTests`.
+
+If the API runs outside Development, or with `Revisions:Development:MigrateOnStartup=false`, apply the migrations yourself:
+
+```powershell
+dotnet tool restore
+$cs = 'Host=127.0.0.1;Port=5432;Database=securitylab;Username=securitylab_bootstrap;Password=<POSTGRES_PASSWORD from .env>'
+$env:ConnectionStrings__Laboratories = $cs
+dotnet ef database update --project backend/Platform.Laboratories.Infrastructure --context LaboratoriesDbContext
+$env:REVISION_SECURITY_MIGRATION_CONNECTION_STRING = $cs
+dotnet ef database update --project backend/Platform.Api --context RevisionSecurityDbContext
+```
+
+## Audit module – demo data (AUD-01 / AUD-06)
+
+Do steps 1–4 of the LAB setup above first, so the Audit table and database role exist. Then load ten demo events and print a summary:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/audit/demo-audit.ps1
+```
+
+Running it again adds nothing. How to show the events as a teacher through the course audit endpoint, and what each account should get: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), section "Audit demo data".
+
+To check the whole flow automatically, stop a running API (the build needs its files) and run:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/audit/demo-audit-live.ps1
+```
+
+It runs the Audit tests, then starts its own API on port 5097 against a temporary database, signs in as the student and the teacher (with MFA), calls the course audit endpoint and checks the audit record of each request. It should end with `Checks: 29, passed: 29, failed: 0` and `S-19 audit demo PASS`. The temporary database is dropped at the end.
+
+## Team 20 — LAB-02/LAB-06 Documentation and Demo
+
+The complete documentation for Team 20's LAB-02 and LAB-06 implementation is available in the following document:
+
+- [Complete Team 20 Documentation — LAB-02 and LAB-06](docs/components/TEAM20-LAB02-LAB06-DOCUMENTATION.md)
+
+The documentation covers the implementation, architecture and DFD diagrams, API endpoints, security mechanisms, tests, team members' contributions, and known limitations.
+
+To prepare the demo environment, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/seed-team20-demo.ps1 -VerifyRepeat -CleanUp
+```
+The `-VerifyRepeat` option checks that running the seed twice does not create duplicate records. The `-CleanUp` option removes the temporary PostgreSQL container after a successful run. Without `-CleanUp`, the container remains available for inspection, and the script prints the command needed to remove it.
+
+The script creates an isolated PostgreSQL container and prepares test data. It does not seed the development database or register fake laboratory completion records.
+
+The database fixtures alone do not create Identity accounts, course memberships, or LAB-04/REV publications. These prerequisites, along with the pending integration with Team 15, are described in the central documentation.
+
+## My assignments and prerequisites – running and demo (ASN-02 / ASN-07, Team 16)
+
+The student page "Moji zadaci" (`/my-assignments`) lists the active assignments of the student's courses (ASN-02). A teacher can require that an assignment is unlocked only after another one is done (ASN-07). The server enforces this in the list and when an attempt starts. Technical overview, architecture and DFD: [docs/components/ASN-02-ASN-07-KT1-KT2.md](docs/components/ASN-02-ASN-07-KT1-KT2.md).
+
+### Setup
+
+1. Follow steps 1–4 of the LAB setup above (`.env`, PostgreSQL, Audit role). Login needs them.
+2. Start the API in Development and the frontend as in "Getting started". On start the API loads the development assignments, enrolls `student@example.com` in both development courses and makes `teacher@example.com` their teacher. Nothing else has to be seeded.
+
+Optional settings (environment variables, Development only):
+
+| Setting | Effect |
+| --- | --- |
+| `AssignmentPrerequisites__UseDatabase=true` | Prerequisites are stored in PostgreSQL (`assignment_prerequisites` schema). The API applies the migration and seeds the development prerequisites on start. Default: in memory. |
+| `MyAssignments__UseCourseMembership=true` | The student's courses come from the Team 21 course module and the central memberships instead of the development data. The course module needs its own database (`ConnectionStrings__Team21`). |
+
+In Bash, for example: `AssignmentPrerequisites__UseDatabase=true dotnet run --project backend/Platform.Api --launch-profile Platform.Api`.
+
+### Demo steps
+
+1. Log in as **student@example.com** and open "Moji zadaci". Expected: four assignments from "Osnove informacione bezbednosti" and "Bezbednost veb aplikacija", none from the third course. "SQL injection: napredno" is "Zaključano" with "Prvo uradite: SQL injection: osnove".
+2. "Započni pokušaj" on an available assignment starts an attempt. The locked assignment has no button, and a direct `POST /api/assignments/{id}/attempts` for it returns `409 prerequisite_not_met` without creating an attempt.
+3. Teacher API: `GET/POST/DELETE /api/courses/{courseId}/assignment-prerequisites` (session cookie and CSRF token of **teacher@example.com**, who must use MFA). A new link locks the assignment in the student's list at once; the same request as a student returns `403`. See [docs/components/ASN-07-teacher-prerequisites-api.md](docs/components/ASN-07-teacher-prerequisites-api.md).
+4. The whole flow (teacher sets a prerequisite → student is locked → student passes the required assignment → unlocked) runs automatically in `PrerequisiteFullFlowTests` (T-28, PR #584). The test replaces the session manager, account status reader, CSRF (antiforgery) and the attempt outcome reader (`InMemoryAttemptOutcomeReader`) with test doubles, and prerequisites and attempts use the in-memory Development stores, because ATT/EVAL and Team 15 storage do not exist yet.
+
+Outside Development the list, the start and the teacher API (after the access check) answer `503` without data, because assignments, attempts and their outcomes do not have real storage yet.
+
+### Tests
+
+```
+dotnet test backend/Platform.MyAssignments.Tests
+dotnet test backend/Platform.AssignmentOverview.Tests
+dotnet test backend/Platform.AssignmentPrerequisites.Tests
+dotnet test backend/Platform.Tests --filter "FullyQualifiedName~Assignments"
+```
+
+Tests with a real PostgreSQL (real login and logout, prerequisite store, migration on an empty database) start their own database through Testcontainers and need Docker. Frontend tests: `npm test` in `frontend/` (`myAssignments.test.tsx`).
+
+### Known limitations
+
+- Assignments, attempts and attempt outcomes are development data in memory: they are lost when the API restarts.
+- The attempt and evaluation modules (ATT/EVAL) do not exist, so in Development the outcome of the required assignment is fixed development data.
+- Lab titles exist only for the development lab revisions.
+- Open security finding R-2 ([final ASN-07 audit](docs/components/ASN-07-final-security-audit.md)): when a dependency of the attempt start throws `InvalidOperationException`, the start answers `409 assignment_unavailable` instead of `503`. No attempt is created. On the ASN-02 / ASN-07 routes any other unhandled exception (database down, timeout) answers `503 service_unavailable` with only the correlation ID, in every environment (R-1 and R-3 fixed).
 
 ## Running the checks
 
@@ -148,6 +289,18 @@ npm run build
 CI builds and tests the whole backend through the solution file `backend/SecurityLab.slnx`. The first run downloads the NUnit packages, so it needs an internet connection. All tests should pass. To run only the authoring tests, use `dotnet test backend/Platform.Authoring.Tests/Platform.Authoring.Tests.csproj --configuration Release`.
 
 If you add a backend module or a test project, add it to the solution so that CI picks it up: `dotnet sln backend/SecurityLab.slnx add backend/<Project>/<Project>.csproj`.
+
+## Seed: assignment prerequisites (ASN-02 / ASN-07, Team 16)
+
+One command fills the database with the development prerequisites of the "Moji zadaci" page (assignment X can be started only after assignment Y is passed):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/team16/seed.ps1
+```
+
+The script needs `.env` and Docker as in step 4 of "Getting started"; it starts the `db` service itself if it is not running. It does not write SQL by hand: it builds the API, starts it once in Development with `AssignmentPrerequisites__UseDatabase=true`, and the API applies the `assignment_prerequisites` migration and seeds the development prerequisites. The script then stops the API and prints the rows from `assignment_prerequisites.prerequisites`. Expected: `Team 16 seed PASS` and two prerequisites. Running it again adds nothing. `-CheckOnly` checks `.env`, Docker, the database and the port without changing anything; `-NoBuild` skips the build. On macOS or Linux run it with PowerShell 7: `pwsh -File scripts/team16/seed.ps1`.
+
+To use these prerequisites in the running API, start it with `AssignmentPrerequisites__UseDatabase=true` (for example `$env:AssignmentPrerequisites__UseDatabase='true'` in PowerShell before `dotnet run`). Without it the API keeps the same development prerequisites in memory. Assignments, enrollments and attempt outcomes have no tables yet; the API loads them from development data on every start.
 
 ## ACC-08 Development demo
 
@@ -233,6 +386,10 @@ In a second terminal, from the repository root:
 
 The script runs the LAB-03 tests and the live flow against `http://localhost:5080` and should end with `Provera: 17, uspesno: 17, neuspesno: 0` and `LAB-03 demo PASS`. If Windows PowerShell blocks the script, run `powershell -ExecutionPolicy Bypass -File scripts/lab03-demo.ps1`. Steps, expected statuses and where to find the audit records are in [docs/components/LAB-03-KT2-DEMO.md](docs/components/LAB-03-KT2-DEMO.md).
 
+## ASN-04 / ASN-06 storage demo
+
+The assignment storage uses `ConnectionStrings__Assignments` from `.env`. In Development, the API applies the `assignments` schema migration and creates an idempotent demo assignment. The optional seed script and focused PostgreSQL test command are documented in [docs/components/ASN-04-ASN-06-storage-stela.md](docs/components/ASN-04-ASN-06-storage-stela.md).
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -252,6 +409,8 @@ The script runs the LAB-03 tests and the live flow against `http://localhost:508
 - `backend/Platform.Identity.Tests/` — NUnit tests for the identity module and the identity part of the API.
 - `backend/Platform.Access/` — access control module (ACC-05, ACC-08).
 - `backend/Platform.Assignments/` — assignments module: assignment model, attempt limit and individual deadline extension (ASN-04, ASN-06). Its tests are in `backend/Platform.Tests/Assignments/`.
+- `backend/Platform.AssignmentPrerequisites/` and `backend/Platform.AssignmentPrerequisites.Tests/` — assignment prerequisites module and its tests (ASN-07).
+- `backend/Platform.AssignmentOverview/` and `backend/Platform.AssignmentOverview.Tests/` — the student's assignment list, lock status and the prerequisite check at attempt start (ASN-02, ASN-07). HTTP tests of these routes and of the teacher prerequisite API are in `backend/Platform.MyAssignments.Tests/`.
 - `backend/Platform.Audit/` and `backend/Platform.Audit.Tests/` — audit module skeleton and its tests (AUD-01).
 - `backend/Platform.Authoring/` — authoring module: laboratory drafts and templates (AUT-01, AUT-06).
 - `backend/Platform.Authoring.Tests/` — NUnit tests for the authoring module.

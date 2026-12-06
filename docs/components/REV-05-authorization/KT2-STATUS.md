@@ -1,91 +1,149 @@
-# KT2 — Luka: autorizacija, audit i preostale integracije
+# Status — Lukin dio REV-05 / IDN-05
 
-Aktuelni pregled: 29.11.2026, main `4698b77f`. Historijski paket od 23.11.2026.
-ima osnovu `e2c97fe`, nakon PR-ova #197, #204, #212 i #214; njegovi rezultati ispod
-ostaju vezani za tu osnovu i ne predstavljaju broj testova danasnjeg main-a.
-Ovaj dokument prati Lukin individualni dio, a ne cijeli timski REV-05 / IDN-05.
-Ponovljivo pokretanje i granice dokaza: [KT2-DEMO](KT2-DEMO.md).
+**Autor:** Luka Kukić · Tim 4
 
-## Implementirano i spojeno
+**Pregled:** 6.12.2026, osnova `main` commit `2ae9d56e` i dopuna trajne isporuke IDN-05.
 
-| Stavka | Implementacija i dokaz | Odgovornost |
+Ovo je pregled individualnog doprinosa i zajedničkih zavisnosti. Nije potvrda
+završenosti cijelog tima, prolaska svih testova na ovoj osnovi ili ispunjenosti
+svih uslova odbrane. Pokretanje i dokaze opisuje [KT2-DEMO](KT2-DEMO.md).
+
+## Implementirano na pregledanoj osnovi
+
+| Stavka | Implementacija / trag | Odgovornost |
 | --- | --- | --- |
-| Konkretne REV akcije i kurs | Registrovane politike, serverski identitet i eksplicitni grantovi bez fallback-a na ulogu kada je persistent izvor ukljucen | Luka; Access ugovor Tim 3 |
-| Nema automatskog approve prava administratora/saradnika | RevisionPermissions i RevisionApprovalPolicy; samoodobravanje zavisi od politike i potrebnih prava | Luka; domensko pravilo Matija |
-| Predaja, vracanje i odobrenje sa auditom | ReviewService i ITransactionalAuditWriter potvrde promjenu, operaciju i audit u jednoj transakciji; retry ne ponavlja dogadjaj | Markov API + Lukina integracija; Audit ugovor Tim 12 |
-| Odbijeni pristup | Program registruje CentralAccessAuditWriter; jedan access.denied sa serverskim identitetom/korelacijom i alarm pri izgubljenom upisu | Tim 3/12 centralni tok; Luka koristi javni ugovor |
-| Audit 429 za login | auth.login.throttled/Denied, Anonymous akter, bez naloga i detalja zahtjeva; PR #204 | Luka; IP limiter Nemanja |
-| Audit prijave zakljucanog naloga | auth.login/Failure, reasonCode=account_locked; nalog je cilj, akter Anonymous; HTTP/PostgreSQL dokaz PR #212 | Milanov lockout + Lukina audit provjera |
-| Administratorsko otkljucavanje blokade lozinke | POST /api/admin/accounts/{id}/unlock, account.unlock politika i dodatna servisna provjera; promjena i account.unlocked u istoj transakciji | Milanova operacija #219; Lukin factory i lockoutKind=password iz #278 |
-| MFA Audit ugovor | auth.mfa.throttled/Denied, Anonymous, bez detalja; account.unlocked.lockoutKind=password/mfa/both, Success-only; katalog i producent iz #278 | Luka pripremio ugovor; Tim 12 razmatra formalizaciju u otvorenom #301 |
-| Pouzdani kurs laboratorije | StoredLaboratory.CourseId, AddLaboratoryCourse i provjera prije kreiranja; PR #214 | Marko uz LAB/persistence vlasnike; sigurnosni pregled Luka |
+| REV akcije i eksplicitna kursna prava | Politike, serverski identitet, persistent grantovi i odbijanje bez fallback-a na globalnu ulogu. | Luka; Access javni ugovori. |
+| Nezavisno odobravanje | Administrator/saradnik nema automatsko approve pravo; samoodobravanje zavisi od politike kursa i eksplicitnih prava. | Luka; domensko pravilo Matija. |
+| Transakcioni REV Audit | `ReviewService` i `ITransactionalAuditWriter`; stanje, odluka, potvrda operacije i Audit potvrđuju se zajedno. | Markov API + Lukina integracija + Tim 12. |
+| Audit odbijenog pristupa | Produkcioni centralni writer; Deny ostaje Deny uz alarm ako upis ne uspije. | Access/Audit vlasnici; Luka koristi ugovor. |
+| Login i MFA HTTP throttling | Anonimni događaji i serverska korelacija; MFA limiter integracija iz [#349](https://github.com/owlCoder/security-lab/pull/349). | Nemanjin limiter; Lukin Audit ugovor i testovi. |
+| Prijava zaključanog naloga | `auth.login/Failure` sa `account_locked`; Anonymous akter i nalog kao cilj. | Milanov lockout + Lukina Audit integracija. |
+| Password/MFA administratorsko otključavanje | `account.unlock`, dodatna provjera administratora i zabrana samootključavanja; password, MFA ili obje blokade i `account.unlocked` u istoj transakciji; [#547](https://github.com/owlCoder/security-lab/pull/547) je spojen. | Milanov servis; Lukin Audit producent i politika. |
+| MFA Audit ugovor | `auth.mfa.throttled`; `account.unlocked` podržava `password`, `mfa`, `both`. Dogovor je prihvaćen kroz [#301](https://github.com/owlCoder/security-lab/pull/301). | Luka i Tim 12; ugovor ne dokazuje izvršavanje svake operacije. |
+| `account.locked` priprema i isporuka | Katalog/mapper iz [#512](https://github.com/owlCoder/security-lab/pull/512), dopunjeni atomskim Identity outbox-om, migracijom, claim/ack/retry store-om i worker-om. | Zajednički dogovor Milan/Luka; implementacija koristi potvrđeni ugovor Tima 12. |
+| Status reader i modeli | Raspored Identity fajlova usklađen kroz [#309](https://github.com/owlCoder/security-lab/pull/309). | Luka, uz review vlasnika modula. |
+| Result Pattern | Rezultati pripreme i operacija, razlikovanje kvara/otkazivanja, zadržana javna kompatibilnost. | [Detalji i design-time granica](RESULT-PATTERN.md). |
+| DFD | Jedan dokument sa glavnim REV/login prikazom i zasebnom operacijom otključavanja. | [DATA-FLOW](DATA-FLOW.md), objedinjen kroz [#558](https://github.com/owlCoder/security-lab/pull/558). |
 
-PR #192 je bio namijenjen strogoj ACC-05 grani; #197 je tu integraciju spojio u main.
-Za zavrsene stavke ne ceka se ponovno spajanje drugih grana.
+## Završene dopune i preostale zajedničke zavisnosti
 
-## Historijska dorada paketa od 23.11.2026.
-
-- README i DATA-FLOW prate centralni Access audit umjesto stare produkcione
-  registracije RevisionAuditForwarder-a. Stari adapter nije ponovo ukljucen.
-- Dodati su RevisionAuthoritativePermissionTests: administrator, nastavnik ili
-  saradnik sa imenovanom delegacijom ne zaobilaze nedostajuci, opozvani, istekli
-  ili drugi kursni grant. Nova odluka ponovo cita pravo. Koriste stvarni permission
-  reader i politike uz EF InMemory; ovo nije dokaz PostgreSQL ponasanja.
-- Dopunjeno je uputstvo za demonstraciju individualnog doprinosa.
-- Produkcioni algoritam, Identity operacije, Audit katalog i migracije ovim
-  paketom nisu mijenjani.
-
-Lokalna ciljana provjera 23.11: 109 REV autorizacionih + 11 Identity audit producent +
-38 rate limiting testova = 158 proslo, 0 palo, 0 preskocenih. Nakon pokretanja Dockera
-kompletan scripts/audit/test-postgres.ps1 prosao je sa 2370 uspjesnih, 0 neuspjesnih
-i 70 konfiguraciono preskocenih testova; svih 58 REV PostgreSQL i 441 Identity
-test proslo je bez preskakanja. Ciljana grupa je dio punog zbira. Detalji su u KT2-DEMO.
-
-## Stvarno otvorene zavisnosti
-
-| Stavka | Sta postoji | Naredni korak |
+| Stavka | Stanje na ovoj osnovi | Naredni korak |
 | --- | --- | --- |
-| Nastanak blokade naspram ponovljenog pokusaja | IsLockedOut i auth.login/account_locked opisuju odbijenu prijavu | Milan/Identity potvrdjuje atomski nastanak prelaza; Luka i Tim 12 dogovaraju mapiranje |
-| Audit svakog prelaza pri padu writera ili prekidu zahtjeva | Blokada ostaje na snazi, zapis moze izostati; bez outbox-a | Identity + Tim 12 usaglasavaju transakciju ili ponovljivu isporuku i idempotentnost |
-| MFA blokada pri administratorskom otkljucavanju (#270) | Blokada lozinke se uklanja transakciono i zapisuje account.unlocked/Success sa lockoutKind=password; MFA brojac i rok jos ostaju | Milan prosiruje store i servis na MFA-only/both, uz rollback i HTTP test poslije otkljucavanja |
-| MFA HTTP ogranicenje (#270) | auth.mfa.throttled i MfaThrottledAsync postoje; posebna HTTP politika i poziv iz OnRejected jos ne postoje | Nemanja povezuje limiter, konfiguraciju i Retry-After; testira obje rute i nepromijenjen MFA brojac pri 429 |
-| Formalizacija Audit dogovora (#301) | Tim 12 u otvorenom PR-u prihvata anonimni throttle i najkasniji lockoutEnd za both bez zasebnog MFA roka | Audit tim dovrsava pregled dokumenta; zatim IDN-05 uskladjuje svoja uputstva sa prihvacenim dogovorom |
-| Raspored status reader-a (#261) | IAccountStatusReader i EfAccountStatusReader rade u produkcionom toku, ali su jos u starim folderima main-a | Luka premjesta svoje fajlove kroz cisti git mv commit i odvojenu izmjenu namespace-a, uz provjeru potrosaca |
-| Stare laboratorije bez kursa | Podaci i NULL pripadnost su sacuvani, kreiranje revizije je odbijeno | Marko + Tim 13/LAB-03 + Tim 20 potvrde pouzdan izvor i kontrolisano dopunjavanje |
+| Trajni zapis nastanka password blokade | U ovoj dopuni oba credential puta atomski čuvaju činjenice i stanje isporuke; dispatcher potvrđuje samo Recorded, uz lease, retry i parkiranje. | Prije nove API verzije primijeniti Identity migraciju i runtime prava; vlasnici pregledaju zajedničku dopunu. |
+| MFA administratorsko otključavanje | [PR #547](https://github.com/owlCoder/security-lab/pull/547) je spojen. Servis uklanja aktivnu password/MFA blokadu i evidentira `password`, `mfa` ili `both`. | Implementirano; demonstrirati MFA-only/both i rollback kroz integracione testove. |
+| Development demo podaci | [PR #595](https://github.com/owlCoder/security-lab/pull/595) je spojen: REV migracije, dva nastavnika, kursna prava i četiri demo revizije. Konflikt ID-ja/emaila prekida povezani seed bez dodjele prava. | Koristiti zajednički seed i stvarnu cookie/MFA prijavu prema [uputstvu](KT2-DEMO.md). Sintetska istorija nije dokaz stvarnog Audit upisa. |
+| Stari LAB podaci bez kursa | Bez pouzdanog kursa kreiranje revizije se odbija. | Vlasnici LAB/persistence podataka određuju ispravno dopunjavanje; ne izmišljati pripadnost u autorizaciji. |
 
-Audit katalog sada ima `account.unlocked`. Uspjesan password-only tok koristi
-`CreateAccountUnlockedDraft` i `ITransactionalAuditWriter`; servis commit radi
-samo kada je upis Recorded. Odbijanje ne mijenja nalog. Bez sesije zahtjev odbija
-SessionCheckMiddleware, a ne-administratora centralni Access tok, prije handlera.
-`account.status.changed` i dalje opisuje Active/Blocked/Archived, a ne privremeni
-lockout. `auth.mfa.verified/Denied` sa `attempt_limit` nije zamjena za MFA HTTP
-throttle niti garantovan zapis jednog nastanka blokade: upis je best effort,
-bez roka isteka i izvan transakcije blokade. Allow politike sam po sebi nije dokaz
-izvrsene operacije. IAdminDirectory koristi serversku konfiguraciju Stub:AdminIds,
-a ne zaseban produkcioni registar administratora.
+`auth.login/Failure` sa `account_locked` opisuje odbijenu prijavu. Sam po sebi
+nije dokaz trajno zabilježenog trenutka prelaza u blokadu. Takođe,
+`account.status.changed` opisuje Active/Blocked/Archived i ne zamjenjuje
+privremenu password/MFA blokadu.
 
-Prije Identity/audit dorade potrebno je dogovoriti:
+## Davidovi issue-i i granica preostalog rada
 
-1. Koja Identity operacija potvrdjuje prelaz i razlikuje retry od nove promjene.
-2. Potvrdjenog aktera, ciljni nalog i serversku korelaciju. Nepotvrdjeni login je
-   Anonymous; uspjesno administratorsko otkljucavanje ima potvrdenog aktera.
-3. Tip/ishod/polja koje Audit katalog prihvata; bez emaila, lozinke, cookie-ja,
-   tokena i slobodnog teksta.
-4. Granicu transakcije, odgovor pri padu audita i zastitu od duplih/izgubljenih
-   dogadjaja. Test provjerava i stanje naloga i trajni zapis.
+U [#261](https://github.com/owlCoder/security-lab/issues/261#issuecomment-7309000800)
+David potvrđuje da je Lukin red završen kroz #309. To je premještanje fajlova,
+a ne odluka o ukidanju outbox-a. [#270](https://github.com/owlCoder/security-lab/issues/270)
+zatvoren je poslije rate-limiting/MFA-unlock dopuna; ne zahtijeva runtime outbox.
+Odvojeni dogovor uz [#512](https://github.com/owlCoder/security-lab/pull/512)
+opisao je atomsko čuvanje prelaza i dispatcher kao naredni korak; ova dopuna ih implementira.
+Nije pronađena Davidova izričita potvrda da se taj dogovor ukida.
 
-To su zajednicke zavisnosti. UI, glavni lockout algoritam i reset lozinke pripadaju
-njihovim vlasnicima; ovaj paket ih ne predstavlja kao zavrsene.
+Minimalni IDN-05 kriterijum iz specifikacije jeste usporavanje/blokada nakon
+prekomjernih neuspješnih pokušaja. Trajni zapis svakog trenutka nastanka blokade
+nije izričit zahtjev issue-a #270, ali jeste zaseban zajednički dogovor koji se
+sada dovršava. Garancija je trajno čuvanje činjenica i ponovljiva isporuka kada
+se Audit oporavi, ne trenutni upis za vrijeme njegovog kvara. MFA nastanak blokade
+nije obuhvaćen password mapper-om; MFA otključavanje je već završeno kroz #547.
 
-## Istorijski dokaz PR-a #212
+## Razgraničenje odgovornosti
 
-Lokalno 19.11.2026. na osnovi b43cdd0: 18 Identity audit, 87 REV autorizacionih i
-48 REV HTTP/PostgreSQL testova: ukupno 153 prosla, 0 pala, 0 preskocenih. To je
-istorijski rezultat, ne broj testova danasnjeg main-a.
+Lukin dio ne preuzima kompletan lockout algoritam, UI, skladište revizija niti
+vlasništvo nad Audit tabelama. Za integraciju se koriste javni ugovori i review
+odgovarajućih vlasnika. Za svaku buduću promjenu treba odvojeno dokazati stanje
+resursa, upis događaja, rollback i ponašanje pri ponovljenom zahtjevu.
 
-Login_LockoutThresholdAndLaterAttempt_ShouldPersistAnonymousFailureEvents provjerava
-stvarni prag i kasnije odbijanje: Anonymous akter, nalog kao cilj, serverska
-korelacija, isti genericki 401 i bez nove sesije.
-AccountLockout_WhenAuditInsertFails_StaysLockedAndIssuesNoSession stvarno ukida
-INSERT pravo ogranicenom Audit runtime nalogu u privremenoj bazi: blokada ostaje,
-a audit uspjeh nije lazno potvrdjen. REVOKE/GRANT ne dira razvojnu bazu.
+## Review dopuna — Team 21 demo prava, 6.12.2026.
+
+Review #621 otkrio je nedostajuća prava u `scripts/team21/seed-demo.ps1`:
+password login provjerava INSERT prava nad outbox tabelama čak i kada još ne
+aktivira blokadu. Team 21 Identity runtime sada dobija SELECT/INSERT nad činjenicama
+i SELECT/INSERT/UPDATE nad delivery stanjem. Ne dodaju se UPDATE/DELETE/TRUNCATE
+prava nad činjenicama. Skripta u završnoj provjeri eksplicitno provjerava ovaj profil.
+
+Svježi seed provjeren je stvarnim Windows PowerShell 5.1 pokretanjem u novoj,
+izolovanoj PostgreSQL bazi, uz stvarni API, cookie/MFA prijave i ograničene runtime
+uloge: PASS. Ponovljeno pokretanje na istoj bazi takođe je PASS, uključujući
+novu provjeru prava; postojeći nalozi i članstva nisu ponovo kreirani. Ovo je dopunska
+provjera demo/deployment skripte; produkcioni C# iz prethodne kampanje nije mijenjan.
+Logovi ostaju git-ignored u `TestResults/idn05-lockout-outbox/TestResults/outbox-validation/`
+(`team21-seed-first.log`, `team21-seed-repeat.log`).
+
+## Završna provjera outbox dopune — 6.12.2026.
+
+Kompletna zvanična skripta `./scripts/audit/test-postgres.ps1` uspješno je završena na osnovi `2ae9d56e` + ovaj paket, Release, 6.12.2026:
+
+| Obim | Prošlo | Palo | Preskočeno |
+| --- | ---: | ---: | ---: |
+| Cijeli backend, 21 projekat | 7743 | 0 | 267 |
+| Platform.Identity.Tests | 2269 | 0 | 0 |
+| Platform.Audit.Tests | 850 | 0 | 0 |
+| Platform.RateLimiting.Tests | 55 | 0 | 0 |
+| Platform.Laboratories.IntegrationTests | 156 | 0 | 0 |
+| Novi outbox/dispatcher/HTTP/worker slučajevi | 26 | 0 | 0 |
+
+Redovi projekata i novih slučajeva sadržani su u ukupnom rezultatu i ne sabiraju se ponovo. Skripta je potvrdila obavezne Audit PostgreSQL fixture-e. Preskočene su druge, posebno konfigurisane grupe; njihov puni S-17 zbir je Partial i ne predstavlja se kao potpuna potvrda cijelog projekta. `dotnet ef migrations has-pending-model-changes` potvrđuje usklađen snapshot. `git diff --check` prolazi.
+
+Preskakanja po projektima: Coursework 104, Authoring 17, Laboratories.Tests 3,
+LaboratoryPersistence 9, Prerequisites 5, Competencies 9, Platform.Tests 39 i Team21 81.
+Nema preskakanja u Identity, Audit, RateLimiting ili Laboratories.IntegrationTests.
+Testovi novog password prelaza su dio pune kampanje, ne dodatni zbir.
+Lokalni log: `TestResults/idn05-lockout-outbox/TestResults/outbox-validation/backend-final.log`;
+TRX: `TestResults/idn05-lockout-outbox/TestResults/audit-s09-a314dcf7bfb24028bac9252a6773632a`.
+Logovi i TRX ostaju git-ignored. Ova provjera obuhvata storage i delivery dio ranijeg
+dogovora, ali ne proglašava cijeli tim ili sve druge module završenim.
+
+## Provjera osnove prije outbox dopune — 6.12.2026.
+
+Osnova `2ae9d56e`, Release, aktivan Docker/PostgreSQL. Ovi rezultati pripadaju osnovi prije outbox dopune, ne novom produkcionom kodu.
+
+| Grupa | Prošlo | Palo | Preskočeno |
+| --- | ---: | ---: | ---: |
+| Platform.Tests, filter `FullyQualifiedName~Revision` | 141 | 0 | 0 |
+| Platform.RateLimiting.Tests, cijeli projekat | 55 | 0 | 0 |
+| Platform.Identity.Tests, filter `FullyQualifiedName~Audit\|FullyQualifiedName~Unlock\|FullyQualifiedName~Lockout` | 402 | 0 | 0 |
+| Platform.Laboratories.IntegrationTests, cijeli projekat | 156 | 0 | 0 |
+| Ukupno, bez preklapanja projekata | 754 | 0 | 0 |
+
+Integraciona grupa uključuje popravljeni seed iz #595, stvarni REV HTTP tok,
+ponovljene zahtjeve i Audit rollback. Ovo nije puna kampanja cijelog repozitorijuma.
+Postojeća compiler upozorenja iz drugih testova nisu predstavljena kao ispravljena.
+Lokalni logovi/TRX su u `TestResults/luka-final-check/TestResults/final-validation/`.
+
+### Granice procjene prema pravilima 5.1 i 5.2
+
+| Kriterijum | Nalaz za pregledani individualni dio |
+| --- | --- |
+| SOLID | Politike koriste ugovore čitača/prava, mapper priprema poruku, javni Audit writer upisuje; nije pronađeno konkretno novo kršenje u pregledanim tokovima. Testovi sami nisu formalni dokaz svih SOLID principa. |
+| Neobrađeni kvarovi | Negativni Audit/rollback/otkazivanje tokovi imaju testove. Jedina direktna `throw` linija u REV authorization folderu jeste dokumentovana design-time konfiguraciona provjera. Tehnički kvar nije očekivana poslovna greška. |
+| Obavezni zahtjevi | Provjereni eksplicitna prava, politika samoodobravanja, REV Audit, throttle i unlock. Ova dopuna dodaje trajne password prelaze i isporuku; automatski MFA prelazi ostaju van password ugovora. |
+| Automatizovani testovi | Gore navedene četiri grupe prolaze bez preskakanja. |
+| Samostalno objašnjenje i AI | AI-USAGE i uputstvo postoje; studentovo samostalno razumijevanje provjerava se na odbrani i ne može se potvrditi testovima. |
+| Individualni doprinos | Sačuvani PR-ovi i istorija, uključujući #309, #512, #558 i #577. |
+| Ozbiljni bezbjednosni propusti | Pregledani su fail-closed pristup, nedavanje approve prava globalnom ulogom, osjetljivi Audit podaci i transakcioni rollback; nije pronađen novi blokirajući nalaz u tim tokovima. |
+| Pokretanje i seed | Zajednički Development seed i regresioni testovi postoje. Ova kampanja dokazuje izolovane testne tokove; ručna browser demonstracija na računaru asistenta nije izvršena. |
+
+Pravila 5.2 govore o višestrukim kršenjima, ne o automatskoj eliminaciji zbog
+jedne pojave. Ovaj pregled nije odluka asistenta niti garancija ishoda odbrane.
+
+## Istorijska evidencija
+
+| Osnova / provjera | Sačuvani rezultat | Granica dokaza |
+| --- | --- | --- |
+| 23.11.2026, `e2c97fe` i tadašnja dopuna | 158 ciljanih testova; puna backend kampanja 2370 prošlo, 0 palo, 70 preskočeno. | Ciljana grupa je sadržana u punoj kampanji; ne sabira se ponovo. |
+| 19.11.2026, `b43cdd0`, PR #212 | 153 ciljana testa prošla. | Tadašnja REV autorizacija, REV HTTP i Identity Audit integracija. |
+
+Ovo nisu brojevi testova današnjeg main-a. Raniji nalazi ostaju u
+[TEST-EVIDENCE](TEST-EVIDENCE.md), [KT2-DEMO](KT2-DEMO.md) i
+[RESULT-PATTERN](RESULT-PATTERN.md), uz datume i commit-e koje navode.
+Korištenje AI pomoći opisano je u [AI-USAGE](AI-USAGE.md).

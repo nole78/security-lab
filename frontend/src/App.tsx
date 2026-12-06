@@ -11,11 +11,13 @@ import ProtectedRoute from './components/ProtectedRoute'
 import ProtectedApp from './components/ProtectedApp'
 import LoginPage from './login/page'
 import CoursesPage from './pages/CoursesPage'
+import MyAssignmentsPage from './pages/MyAssignmentsPage'
 import Acc06 from './components/acc06/Acc06'
 import RevisionDetailPage from './pages/RevisionDetailPage'
 import RevisionListPage from './pages/RevisionListPage'
+import DraftsRoute from './pages/DraftsRoute'
+import { isDraftsApiEnabled } from './api/draftsApiMode'
 import LabCatalog from './components/catalog/LabCatalog'
-import DraftsPage from './pages/DraftsPage'
 import AuthoringSection from './components/authoring/AuthoringSection'
 import LabVisibilitySection from './labs/LabVisibilitySection'
 import TeacherMetadataPage from './pages/TeacherMetadataPage'
@@ -194,10 +196,15 @@ function RevisionsSection() {
   const open = (id: string) =>
     navigate(`/revisions/${encodeURIComponent(id)}`, { state: { from: `/access-demo?tab=${tab}` } })
 
-  return <>
-    <nav className="tabs" aria-label="Revizije">
-      <button className={tab === 'pending' ? 'tab active' : 'tab'} onClick={() => setParams({ tab: 'pending' })}>Na čekanju</button>
-      <button className={tab === 'mine' ? 'tab active' : 'tab'} onClick={() => setParams({ tab: 'mine' })}>Moje revizije</button>
+  return <div className="rev-page">
+    <header className="rev-hero">
+      <p className="rev-eyebrow">REV-05 · Pregled izmena</p>
+      <h2 className="rev-hero-title">Izmene laboratorijskih vežbi</h2>
+      <p className="rev-hero-text">Pregledajte predate izmene i odobrite ih ili vratite autoru sa obrazloženjem.</p>
+    </header>
+    <nav className="rev-tabs" aria-label="Revizije">
+      <button type="button" className={tab === 'pending' ? 'rev-tab is-active' : 'rev-tab'} aria-pressed={tab === 'pending'} onClick={() => setParams({ tab: 'pending' })}>Na čekanju</button>
+      <button type="button" className={tab === 'mine' ? 'rev-tab is-active' : 'rev-tab'} aria-pressed={tab === 'mine'} onClick={() => setParams({ tab: 'mine' })}>Moje revizije</button>
     </nav>
 
     {tab === 'pending'
@@ -217,7 +224,7 @@ function RevisionsSection() {
             load={getMyRevisions}
             onOpen={open}
           />}
-  </>
+  </div>
 }
 
 // REV-05: stranica jedne revizije. "Nazad" vodi na listu sa koje je otvorena (samo lokalne putanje).
@@ -228,7 +235,9 @@ function RevisionRoute() {
   const from: unknown = location.state?.from
   const back = typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/access-demo'
 
-  return <RevisionDetailPage key={revisionId} revisionId={revisionId} onBack={() => navigate(back)} />
+    return <div className="rev-page">
+    <RevisionDetailPage key={revisionId} revisionId={revisionId} onBack={() => navigate(back)} />
+  </div>
 }
 
 export default function App() {
@@ -288,10 +297,12 @@ export default function App() {
           <Route path="catalog" element={<LabCatalog />} />
           <Route path="login-history" element={<LoginHistoryPage />} />
           {/*
-            AUT-01: demo stranica nacrta (samo lokalno stanje, ništa se ne čuva).
-            Ruta postoji samo u razvojnom režimu, ne i u produkcionom buildu.
+            AUT-01: nacrti zadataka. Bez serverskog režima (VITE_DRAFTS_API=true) stranica je demo
+            sa lokalnim stanjem, pa ruta postoji samo u razvojnom režimu, ne i u produkcionom buildu.
           */}
-          {import.meta.env.DEV && <Route path="drafts" element={<DraftsPage />} />}
+          {(import.meta.env.DEV || isDraftsApiEnabled()) && <Route path="drafts" element={<DraftsRoute />} />}
+          {/* ASN-02 (team 16) */}
+          <Route path="my-assignments" element={<MyAssignmentsPage />} />
         </Route>
       </Route>
     </Routes>

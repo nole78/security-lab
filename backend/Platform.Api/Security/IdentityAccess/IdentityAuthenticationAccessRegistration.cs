@@ -12,6 +12,16 @@ public static class IdentityAuthenticationAccessRegistration
         services
             .AddAccessAction<PublicAuthenticationPolicy>(
                 new ActionDefinition(IdentityAccessActions.Login, ActionScope.Public, null, false))
+            .AddAccessAction<PasswordResetAccessPolicy>(
+                new ActionDefinition(
+                    IdentityAccessActions.PasswordResetRequest,
+                    ActionScope.Public,
+                    default,
+                    false))
+            .AddAccessAction<PasswordResetAccessPolicy>(
+                new ActionDefinition(IdentityAccessActions.PasswordResetComplete, ActionScope.Public, default, false))
+            .AddAccessAction<PasswordChangeAccessPolicy>(
+                new ActionDefinition(IdentityAccessActions.PasswordChange, ActionScope.Authenticated, default, false))
             .AddAccessAction<PublicAuthenticationPolicy>(
                 new ActionDefinition(IdentityAccessActions.Logout, ActionScope.Public, null, false))
             .AddAccessAction<CsrfTokenPolicy>(
@@ -21,8 +31,14 @@ public static class IdentityAuthenticationAccessRegistration
             // IDN-06: enrollment needs a fully authenticated (Active) session; verification is the second login step.
             .AddAccessAction<MfaEnrollmentPolicy>(
                 new ActionDefinition(IdentityAccessActions.MfaEnroll, ActionScope.Authenticated, null, false))
-            .AddAccessAction<MfaEnrollmentPolicy>(
-                new ActionDefinition(IdentityAccessActions.MfaEnrollConfirm, ActionScope.Authenticated, null, false))
+            .AddAccessAction<MfaEnrollmentPolicy>(new ActionDefinition(IdentityAccessActions.MfaEnrollConfirm, ActionScope.Authenticated, null, false))
+            .AddAccessAction<BackupCodeAccessPolicy>(new ActionDefinition(IdentityAccessActions.BackupCodeGenerate, ActionScope.Authenticated, default, false))
+            .AddAccessAction<BackupCodeAccessPolicy>(
+                new ActionDefinition(
+                    IdentityAccessActions.BackupCodeVerify,
+                    ActionScope.Public,
+                    default,
+                    false))
             .AddAccessAction<MfaVerificationPolicy>(
                 new ActionDefinition(IdentityAccessActions.MfaVerify, ActionScope.Public, null, false))
             // US-19: MFA that a role requires. Public like MfaVerify: a MfaPending session gives no subject.

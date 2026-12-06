@@ -232,7 +232,7 @@ rejected backup code or an attempt-limit denial.
 | `auth.session.revoked` | Identity (IDN-07, US-32) | Success, Failure | Success: `User` or `Service`; Failure: `User` | forbidden | `Account` (required) | `revocationCause` (`user_request`, `mfa_attempts_exceeded`, `mfa_policy`), optional `revokedHandle` (omitted for `mfa_policy`), `reasonCode` (Failure only, free Code) |
 | `account.status.changed` | Identity (IDN-03), Admin (ADM-01) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (required) | `oldStatus`, `newStatus`, `reasonCode` |
 | `account.unlocked` | Identity (IDN-05, administrator unlock) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (required) | `lockoutEnd`, optional `lockoutKind` = `password`, `mfa`, `both` (both fields Success only), `reasonCode` |
-| `account.locked` | Identity (IDN-05, committed password-lockout transition; delivery not wired yet) | Success only | `Service`, producer uses `IdentityAuditPrincipal.ServiceActorId` | forbidden | `Account` (required, non-empty UUID) | Exactly three required details: `lockoutKind=password`, `lockoutStartedAt`, `lockoutEnd`; no `reasonCode`. Persisted non-empty `EventId` required. |
+| `account.locked` | Identity (IDN-05, committed password-lockout transition; durable Identity outbox/dispatcher) | Success only | `Service`, producer uses `IdentityAuditPrincipal.ServiceActorId` | forbidden | `Account` (required, non-empty UUID) | Exactly three required details: `lockoutKind=password`, `lockoutStartedAt`, `lockoutEnd`; no `reasonCode`. Persisted non-empty `EventId` required. |
 | `account.created` | Identity (IDN-01, administrator creates an account), Admin (ADM-01) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (optional: Success names the new account, a refusal has none) | `reasonCode` required on Failure: `invalid_email`, `weak_password`, `identifier_taken`. The e-mail is never recorded |
 | `session.rotated` | Session security, Team 09 (IDN-11) | Success, Denied, Failure | `User` | forbidden | `Account` (required) | `trigger`, `reasonCode` |
 | `course.created` | Team 21 (ACC-01) | Success, Denied, Failure | `User`, also `Anonymous` on Denied | required | `Course`, required on Success | `reasonCode` |
@@ -249,6 +249,7 @@ rejected backup code or an attempt-limit denial.
 | `results.sensitive.accessed` | Results service (ACC-08) | Success | `User` (confirmed from the server session) | required | `Attempt` (required, non-empty UUID) | `grantId` (UUID), `policyId`, `policyVersion` (all required) |
 | `laboratory.created` | Laboratories, Team 14 (LAB-01), `AuditLaboratoryMutationAudit` | Success, Denied, Failure | Success and Failure: `User`; Denied: `User` or `Anonymous` | optional `CourseId` | forbidden | `laboratoryId` required on Success, optional otherwise; `reasonCode` required on Denied or Failure and forbidden on Success; closed lists below |
 | `laboratory.renamed` | Laboratories, Team 14 (LAB-01), `AuditLaboratoryMutationAudit` | Success, Denied, Failure | Success and Failure: `User`; Denied: `User` or `Anonymous` | optional `CourseId` | forbidden | `laboratoryId` required on Success, optional otherwise; `reasonCode` required on Denied or Failure and forbidden on Success; closed lists below |
+| `laboratory.translation.added` | Laboratory localization, Team 14 (LAB-07), `AuditLocalizationAudit` | Success | `User` | required (course of the revision, read on the server) | `Revision` (required, UUID) | `laboratoryId` (UUID) and `language` (closed list: `en`), both required. Written only after the translation is stored. A refusal is `access.denied` (`lab.localization.translate`), so there is no Denied outcome; validation errors and conflicts change nothing and are not recorded. Never the translated text. Best effort, not in the transaction of the translation. |
 | `audit.events.viewed` | Audit (AUD-06) | Success | `User` | required | `Course` (required) | `filterType`, `filterOutcome`, `filterFrom`, `filterTo`, `resultCount` |
 | `assignment.deadline.extended` | Assignments, Team 15 (ASN-06) | Success, Failure | `User` | required (platform course GUID from the stored assignment) | `Account` of the student (UUID), required on Success | `assignmentId` (UUID, required), `previousDueAt` and `newDueAt` (UTC timestamps, required on Success, optional on Failure), `reasonCode` (Failure only, required): `invalid_student`, `archived`, `not_enrolled`, `invalid_deadline`, `save_failed`, `storage_unavailable`. Success is written by `IDeadlineExtensionStore.SaveAsync` through `ITransactionalAuditWriter` in the transaction of the new deadline (D3). A refusal is `access.denied` with `policyId` `asn06.forbidden`, so this type has no Denied outcome |
 | `assignment.attempt.started` | Assignments, Team 15 (ASN-04) | Success, Failure | `User` | required (platform course GUID from the stored assignment) | `Attempt` (UUID of the new attempt), required on Success | `assignmentId` (UUID, required), `reasonCode` (Failure only, required): `not_available`, `storage_unavailable`. A refusal, including the attempt limit, is `access.denied` with `policyId` `asn04.forbidden` or `asn04.attempt_limit`, so this type has no Denied outcome |
@@ -291,6 +292,7 @@ type allows. The checks are done by the internal `AuditDraftValidator` in
 | `delegationId` | UUID |
 | `groupId` | Non-empty UUID in hyphenated form |
 | `laboratoryId` | UUID |
+| `language` | Code; for `laboratory.translation.added` only `en` (LAB-07: Serbian is the revision text and is never stored as a translation) |
 | `grantId` | UUID |
 | `assignmentId` | UUID (ASN-04, ASN-06) |
 | `previousDueAt`, `newDueAt` | UTC timestamp, ISO 8601, ending with `Z` (ASN-06) |
@@ -343,6 +345,7 @@ mistake. A rejected value is never copied into a log, exception message or HTTP 
 | Audit query (AUD-06) | `audit.events.viewed` | Our own story S-14/S-15. |
 | Lab visibility, Team 6 (AUT-04, AUT-07) | `lab.visibility.accessed` | `AuditWriterLabVisibilityAudit` calls `ITrustedAuditWriter` with its own 1 s timeout (PR #226). |
 | Laboratories, Team 14 (LAB-01 and LAB-03) | `laboratory.created`, `laboratory.renamed`; service-level `access.denied` | Uses `IAuditWriter` through `AuditLaboratoryMutationAudit` and `AuditLabAccessAudit`. Mutation writes are best effort and not transactional with the laboratory. LAB identity and Audit identity are not yet integrated; attribution and duplicate-denial limitations are described below. Follow-up to PR #440; Team 12 confirmed the mutation contract in [the PR #467 review](https://github.com/owlCoder/security-lab/pull/467#pullrequestreview-6185562878). |
+| Laboratory localization, Team 14 (LAB-07) | `laboratory.translation.added`; refusals through Access (`access.denied`) | Uses `IAuditWriter` through `AuditLocalizationAudit` after the translation is stored in PostgreSQL. The course comes from the REV revision, the actor from the IDN session. Best effort: a writer failure is logged as a warning and does not undo the stored translation. |
 | Assignments, Team 15 (ASN-04, ASN-06) | `assignment.deadline.extended`, `assignment.attempt.started`, `access.denied` | Proposed by Team 15 (member 5) for Team 12 review. `AssignmentAuditWriter` writes refusals as `access.denied`, failures and started attempts through `IAuditWriter`. The successful extension is written by `IDeadlineExtensionStore.SaveAsync` (member 1) through `ITransactionalAuditWriter`, with the draft from `AssignmentAuditDrafts`; that store is not on `main` yet. Without a platform course GUID nothing is sent and an alarm is logged. |
 
 ### Password-lockout transition (IDN-05, `account.locked`)
@@ -380,15 +383,15 @@ generate replacement values or prove that the supplied facts were committed.
 The catalog validator checks the format of both UTC timestamps, not their ordering.
 `lockoutEnd > lockoutStartedAt` is deliberately an Identity producer invariant enforced
 by the mapper; syntactically valid reversed/equal times can pass the shared validator
-if a trusted producer bypasses that mapper. A future dispatcher must retain this
+if a trusted producer bypasses that mapper. The dispatcher must retain this
 producer validation rather than treating catalog acceptance as proof of a real transition.
 
-The eventual outbox must retain the prepared actor as well as the correlation and
+The Identity outbox retains the prepared actor as well as the correlation and
 payload. First delivery and retries must use the same persisted representation,
 including timestamp precision; they must not rebuild times from the current clock
 or replace the stored context with a current HTTP/session actor.
 
-A future dispatcher must use `ITrustedAuditWriter.WriteAsync(draft, context)` without
+The dispatcher uses `ITrustedAuditWriter.WriteAsync(draft, context)` without
 an ambient HTTP request, and replay the exact saved event ID, actor, correlation,
 account and details. Same-ID/same-content delivery returns `Recorded`; changed content
 returns `Rejected(EventIdConflict)` without overwriting history. Only `Recorded`
@@ -396,13 +399,15 @@ permits acknowledgement. `Unavailable` requires retaining the message for retry;
 `Rejected` requires retaining the problem and a safe operational alarm, not a false
 acknowledgement or an unbounded silent loop. Existing deduplication is unchanged.
 
-**Implementation boundary:** this change supplies the catalog, mapper and contract/
-PostgreSQL delivery tests. It does not add the Identity outbox, migration, atomic
-transition capture, dispatcher, leases, restart recovery or automatic retry scheduling.
-Those still need the Identity owner's storage agreement and integration work.
-No login path calls the mapper yet, so guaranteed recording of every lockout is
-not claimed. No Audit database migration is required for the additive event type.
-The Identity outbox will require its own migration. This work does not close #270.
+**Implementation boundary (6 December 2026):** #512 supplied the catalog, mapper and
+contract/PostgreSQL delivery tests. The follow-up Identity implementation now adds
+`lockout_audit_outbox`/`lockout_audit_deliveries`, atomic capture in both credential
+store paths, a lease-based store, dispatcher, background worker and retry/restart
+regression tests. The persisted actor is checked against the mapper's fixed Service
+principal. Only Recorded for the saved EventId acknowledges delivery; permanent
+failures are parked and alarmed. MFA transition capture remains outside this password
+implementation. See [deployment, permissions and guarantees](../identity/IDN-05-lockout-transition-audit.md).
+Issue #270 concerned MFA throttling/admin unlock, not this separate delivery path.
 
 ### Team 21 event schemas and integration status
 
@@ -563,6 +568,7 @@ Agreements with the consumers and producers listed above are tracked in
 | 0.1 | 2026-12-04 | Follow-up to PR #440: document `laboratory.created` and `laboratory.renamed`, their outcome/actor rules, optional course, detail allowlist and closed reason lists; best-effort mutation writes, unpersisted creation ID omission, LAB/IDN attribution limitation (LAB-03 D10), and the intentional pair of denial events. Existing schemas and schema version 1 are unchanged. Team 12 confirmed the mutation contract in [the PR #467 review](https://github.com/owlCoder/security-lab/pull/467#pullrequestreview-6185562878). |
 | 0.1 | 2026-12-04 | Implement the #431 `account.locked` proposal for catalog-owner review: Success/Service, required Account UUID without course, exactly three required details, required stable EventId, a pure Identity mapper and PostgreSQL delivery/deduplication tests. Existing schemas and schema version 1 are unchanged; Identity transition capture/outbox/dispatcher remain pending. |
 | 0.1 | 2026-12-04 | Team 15 (ASN-04, ASN-06): `assignment.deadline.extended` and `assignment.attempt.started` added, Success and Failure only (a refusal stays one `access.denied` record), with the schema-specific `Attempt` resource type and the detail keys `assignmentId`, `previousDueAt`, `newDueAt`. Course required (platform course GUID). Additive change: existing event types and producers are not affected, the schema version stays 1. Needs Team 12 review on the PR |
+| 0.1 | 2026-12-05 | Team 14 (LAB-07): `laboratory.translation.added` added, Success/User only, with required course, `Revision` UUID resource and the required details `laboratoryId` and `language` (`en`). Refusals stay one `access.denied` record. Additive change; schema version stays 1. Needs Team 12 review. |
 
 ## REV-05 integration (2026-11-06)
 

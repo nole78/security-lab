@@ -23,6 +23,69 @@ namespace Platform.Identity.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Platform.Identity.Entities.BackupCodeStorageEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("code_hash");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsRevoked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_revoked");
+
+                    b.Property<bool>("IsUsed")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_used");
+
+                    b.Property<DateTimeOffset>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<DateTimeOffset>("UsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("used_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CodeHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_backup_codes_user_id_code_hash");
+
+                    b.ToTable("backup_codes", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_backup_codes_created_at", "isfinite(created_at) AND created_at > TIMESTAMPTZ '0001-01-01 00:00:00+00' AND created_at <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00'");
+
+                            t.HasCheckConstraint("ck_backup_codes_exclusive_state", "NOT (is_used AND is_revoked)");
+
+                            t.HasCheckConstraint("ck_backup_codes_hash_format", "char_length(code_hash) = 64 AND code_hash !~ '[^0-9A-F]'");
+
+                            t.HasCheckConstraint("ck_backup_codes_revocation_state", "(NOT is_revoked AND revoked_at = '-infinity'::timestamptz) OR (is_revoked AND isfinite(revoked_at) AND revoked_at >= created_at AND revoked_at <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00')");
+
+                            t.HasCheckConstraint("ck_backup_codes_usage_state", "(NOT is_used AND used_at = '-infinity'::timestamptz) OR (is_used AND isfinite(used_at) AND used_at >= created_at AND used_at <= TIMESTAMPTZ '9999-12-31 23:59:59.999999+00')");
+
+                            t.HasCheckConstraint("ck_backup_codes_valid_ids", "id <> '00000000-0000-0000-0000-000000000000' AND user_id <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Platform.Identity.Entities.ExternalLogin", b =>
                 {
                     b.Property<Guid>("Id")
@@ -64,6 +127,103 @@ namespace Platform.Identity.Migrations
                         .HasDatabaseName("ux_external_logins_issuer_subject");
 
                     b.ToTable("external_logins", "identity");
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditDelivery", b =>
+                {
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTimeOffset?>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("acknowledged_at");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<Guid?>("ClaimToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("claim_token");
+
+                    b.Property<DateTimeOffset?>("ClaimedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("claimed_until");
+
+                    b.Property<string>("LastFailure")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("last_failure");
+
+                    b.Property<DateTimeOffset>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<DateTimeOffset?>("ParkedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("parked_at");
+
+                    b.HasKey("EventId");
+
+                    b.HasIndex("NextAttemptAt", "EventId")
+                        .HasDatabaseName("ix_lockout_audit_due")
+                        .HasFilter("acknowledged_at IS NULL AND parked_at IS NULL");
+
+                    b.ToTable("lockout_audit_deliveries", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_lockout_delivery_attempts", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_claim", "(claim_token IS NULL) = (claimed_until IS NULL)");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_failure", "last_failure IS NULL OR last_failure IN ('unavailable', 'event_id_conflict', 'invalid_saved_facts', 'rejected')");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_terminal", "acknowledged_at IS NULL OR parked_at IS NULL");
+                        });
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditOutboxEntry", b =>
+                {
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("LockoutEnd")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lockout_end");
+
+                    b.Property<DateTimeOffset>("LockoutStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lockout_started_at");
+
+                    b.Property<Guid>("ServiceActorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_actor_id");
+
+                    b.HasKey("EventId");
+
+                    b.HasIndex("AccountId");
+
+                    b.ToTable("lockout_audit_outbox", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_lockout_audit_correlation", "correlation_id ~ '^[A-Za-z0-9._-]{1,64}$'");
+
+                            t.HasCheckConstraint("ck_lockout_audit_ids", "event_id <> '00000000-0000-0000-0000-000000000000'::uuid AND service_actor_id <> '00000000-0000-0000-0000-000000000000'::uuid");
+
+                            t.HasCheckConstraint("ck_lockout_audit_times", "isfinite(lockout_started_at) AND isfinite(lockout_end) AND lockout_end > lockout_started_at");
+                        });
                 });
 
             modelBuilder.Entity("Platform.Identity.Entities.MfaCredentials", b =>
@@ -282,7 +442,34 @@ namespace Platform.Identity.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Platform.Identity.Entities.BackupCodeStorageEntry", b =>
+                {
+                    b.HasOne("Platform.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Platform.Identity.Entities.ExternalLogin", b =>
+                {
+                    b.HasOne("Platform.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditDelivery", b =>
+                {
+                    b.HasOne("Platform.Identity.Entities.LockoutAuditOutboxEntry", null)
+                        .WithOne()
+                        .HasForeignKey("Platform.Identity.Entities.LockoutAuditDelivery", "EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditOutboxEntry", b =>
                 {
                     b.HasOne("Platform.Identity.Entities.UserAccount", null)
                         .WithMany()

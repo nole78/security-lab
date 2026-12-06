@@ -36,6 +36,15 @@ public sealed class CsrfProtectionMiddleware(RequestDelegate next, ILogger<CsrfP
 
     public async Task InvokeAsync(HttpContext context, IAntiforgery antiforgery)
     {
+        string? action = context.GetEndpoint()?
+            .Metadata.GetMetadata<IAccessRequirementMetadata>()?
+            .Action;
+
+        if (action is IdentityAccessActions.BackupCodeGenerate or
+            IdentityAccessActions.BackupCodeVerify)
+        {
+            context.Response.Headers.CacheControl = "no-store";
+        }
         var requirement = RequirementFor(context);
         if (requirement == Requirement.None)
         {
@@ -91,7 +100,9 @@ public sealed class CsrfProtectionMiddleware(RequestDelegate next, ILogger<CsrfP
         if (action == IdentityAccessActions.Logout)
             return Requirement.None;
 
-        if (action == IdentityAccessActions.Login)
+        if (action is IdentityAccessActions.Login or
+            IdentityAccessActions.PasswordResetRequest or
+            IdentityAccessActions.PasswordResetComplete)
             return Requirement.Always;
 
         return context.Request.Cookies.ContainsKey(SessionCookie.Name)
