@@ -29,7 +29,8 @@ internal sealed class TestMetadataSubjectProvider : IAccessSubjectProvider
         HttpContext httpContext,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return ValueTask.FromCanceled<SubjectRef?>(cancellationToken);
 
         if (!httpContext.Request.Headers.TryGetValue(
                 HeaderName, out var values))
