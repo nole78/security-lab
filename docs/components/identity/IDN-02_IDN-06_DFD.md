@@ -22,7 +22,89 @@
 
 This file documents the data flows and contracts. The layered component architecture and session-state diagram are in [IDN-02_IDN-06_ARCHITECTURE.md](./IDN-02_IDN-06_ARCHITECTURE.md).
 
-## Data flow diagram
+## Team 1 data flow diagram
+
+Only Team 1's processes (IDN-02, IDN-06) and the data they use. The Identity features of other teams are external entities inside the Identity trust zone (TB3): they share the `identity` schema and our internal contracts. The Audit module and the other platform modules are outside TB3 and get only contracts, never a secret. Edge labels name the flow; what it carries is in [Data flows](#data-flows).
+
+```mermaid
+flowchart LR
+  E1["E1 User<br/>browser, React SPA"]
+  E2["E2 Authenticator app<br/>user's phone"]
+
+  subgraph TB1["TB1 · Server: nothing from E1 is trusted"]
+    subgraph TB3["TB3 · Identity module: trust zone of all Identity teams"]
+      P7(("P7<br/>CSRF check"))
+      P3(("P3<br/>Session check"))
+      P1(("P1<br/>Login"))
+      P4(("P4<br/>Logout, revoke"))
+      P2(("P2<br/>MFA verify"))
+      P5(("P5, P8<br/>MFA enroll"))
+      E5["E5 IDN-05 rate limit<br/>Team 4"]
+      E8["E8 IDN-11 session rotation<br/>Team 09"]
+      E3["E3 IDN-01, IDN-03, IDN-07<br/>Team 18, Team 2"]
+      subgraph TB2["TB2 · Identity data"]
+        DB[("D1, D2, D6<br/>PostgreSQL schema identity<br/>accounts, sessions, mfa_credentials")]
+        D7[("D7<br/>Data Protection key ring")]
+      end
+    end
+    E6["E6 Audit module<br/>Team 12"]
+    E7["E7 Access and other modules<br/>Team 3 and others"]
+  end
+
+  E1 <-->|"F1-F4, F21, F24"| P7
+  E1 -.-|F14| E2
+  P7 <-->|F1| P1
+  P7 <-->|F4| P3
+  P3 <-->|F2| P2
+  P3 <-->|"F3, F24"| P5
+
+  E5 -.->|F31| P1
+  E5 -.-> P2 & P5
+  P1 & P5 -->|F32| E8
+  E8 -->|F32| DB
+  E3 -->|F16| P4
+  E3 -->|"F19, F20"| DB
+
+  P1 <-->|"F6, F9, F23"| DB
+  P2 <-->|"F7, F10"| DB
+  P5 <-->|"F8, F25, F26"| DB
+  P3 <-->|"F11, F27, F28"| DB
+  P4 <-->|F12| DB
+  P2 & P5 & P7 <-->|F30| D7
+
+  P1 & P2 & P4 & P5 -->|F13| E6
+  P3 -->|F29| E6
+  P3 -->|F15| E7
+  E1 <-->|F5| P4
+
+  classDef team1 fill:#d4edda,stroke:#2f7d46,color:#000;
+  classDef idnTeam fill:#eceff1,stroke:#607d8b,color:#000;
+  classDef otherModule fill:#e2e3f3,stroke:#5c6bc0,color:#000;
+  classDef store fill:#fff8e1,stroke:#b8860b,color:#000;
+  classDef actor fill:#ffffff,stroke:#333,color:#000;
+  class P1,P2,P3,P4,P5,P7 team1;
+  class E3,E5,E8 idnTeam;
+  class E6,E7 otherModule;
+  class DB,D7 store;
+  class E1,E2 actor;
+  style TB1 fill:transparent,stroke:#c62828,stroke-width:2px,stroke-dasharray:6 4
+  style TB3 fill:transparent,stroke:#c62828,stroke-width:2px,stroke-dasharray:6 4
+  style TB2 fill:transparent,stroke:#c62828,stroke-width:2px,stroke-dasharray:6 4
+```
+
+Legend: green circle = Team 1 process, grey rectangle = another Identity team (inside TB3), blue rectangle = another module (outside TB3), white rectangle = external actor, cylinder = data store, red dashed frame = trust boundary, dotted edge = out-of-band channel or a gate that answers `429` before the handler.
+
+How to read it:
+
+- A request passes P7 and then P3, in middleware order, and the response returns the same way. Login skips P3 (`[AllowAnonymous]`). Logout (F5) goes straight to P4: it is anonymous and the documented exception to the CSRF check (`CsrfProtectionMiddleware` lets the `identity.logout` action through).
+- D1, D2 and D6 are one cylinder because they are tables of one schema. The [Data flows](#data-flows) table names the table of each flow.
+- P5 and P8 are one circle: optional and required-role enrollment share `MfaService` and D6.
+- The Audit module is an external entity, not a store. Identity never writes `audit.audit_events` itself; it hands an event without secrets to `ITrustedAuditWriter` or `ITransactionalAuditWriter` (the second joins our database transaction, but the Audit module still validates and writes the row).
+- P6 (Development migrations and seed) is not drawn: it runs only in Development, see TB4.
+
+## Shared Identity data flow diagram
+
+The first version of this diagram. The other Identity teams (IDN-01, IDN-03, IDN-05, IDN-11) added their flows to it, so it is kept as they left it. It draws the Audit table as the store D3 and does not separate the Identity teams from other modules; the trust boundaries are those of the Team 1 diagram above and of [Trust boundaries](#trust-boundaries).
 
 ```mermaid
 flowchart LR
@@ -120,9 +202,12 @@ Legend: circle = process, rectangle = external actor or module, cylinder = data 
 |-|-|-|
 | E1 | User (browser) | Student, teacher or administrator, using the React SPA (`frontend/src/auth/authApi.ts`). Untrusted input. Mandatory MFA is determined by `Identity:Mfa:RequiredForRoles` (US-19). |
 | E2 | Authenticator app | On the user's phone. Receives the TOTP secret from the QR code, shows a 6-digit code. Outside our control. Used by IDN-06 (US-17, US-18). |
-| E3 | Other modules | In-process consumers: IDN-03 `ChangeAccountStatus` and `AdminAccountsController`, IDN-01 `AccountEndpoints` and `AccountRegistrationService`. They should use only our contracts. |
+| E3 | Identity features of other teams ("Other modules" in the shared diagram) | IDN-01 `AccountEndpoints` and `AccountRegistrationService` (Team 18), IDN-03 `ChangeAccountStatus` and `AdminAccountsController`, IDN-07 `SessionController` (Team 2). Inside TB3: they call `ISessionManager` (F16) and write `identity.accounts` and `identity.sessions` (F19, F20). |
 | E4 | Developer | Provides `ConnectionStrings__Identity` and `Seed__DevelopmentPassword` through the git-ignored `.env` or user-secrets. Exists only in Development. |
-| E5 | IDN-05 HTTP rate limiter | Per-client `identity-mfa-verify` policy at the API boundary, applied to MFA verification and the two enrollment-confirmation routes. Owned by IDN-05, not an Identity process. Over-quota requests receive `429` before reaching the MFA service. |
+| E5 | IDN-05 HTTP rate limiter | Per-client policies at the API boundary (Team 4): `identity-login` on login, `identity-mfa-verify` on MFA verification and the two enrollment-confirmation routes. Not a Team 1 process. Over-quota requests receive `429` before reaching `LoginService` or `MfaService` (F31). The shared diagram draws only the MFA routes. |
+| E6 | Audit module | Team 1 diagram only. Team 12 (AUD-01). Receives audit events without secrets through `ITrustedAuditWriter` and `ITransactionalAuditWriter` (F13, F29) and owns `audit.audit_events` (D3). Outside TB3. |
+| E7 | Access and other modules | Team 1 diagram only. Access (ACC-05, Team 3) and the course, laboratory and other modules. They read the validated caller through `IIdentityContext` (F15): user id, level and public session handle, never a token, hash or cookie. Outside TB3. |
+| E8 | IDN-11 session rotation | Team 1 diagram only. Team 09 (`Modules/SessionSecurity`). `IPreviousSessionRetirement` at login and `ISensitiveChangeSessionRotation` after MFA is turned on; it receives raw session tokens, revokes and creates rows in `identity.sessions` and writes its own `session.rotated` audit record (F32). Inside TB3. |
 
 ### Processes
 
@@ -131,10 +216,10 @@ Legend: circle = process, rectangle = external actor or module, cylinder = data 
 | P1 | Login | `POST /api/auth/login` (`AuthController.Login` -> `LoginService`) | implemented, see [`IDN-02_LOGIN.md`](./IDN-02_LOGIN.md) |
 | P2 | MFA verify | `POST /api/auth/mfa/verify` (`AuthController.MfaVerify` -> `MfaService.VerifyAsync`, ACC-05 action `identity.mfa.verify`) | implemented (US-18), see [`IDN-02_TOTP_MFA.md`](./IDN-02_TOTP_MFA.md) |
 | P5 | MFA enroll | `POST /api/auth/mfa/enroll` and `.../enroll/confirm` (`MfaService.EnrollAsync`, `ConfirmEnrollAsync`, ACC-05 actions `identity.mfa.enroll`, `identity.mfa.enroll.confirm`) | implemented (US-17), see [`IDN-02_TOTP_MFA.md`](./IDN-02_TOTP_MFA.md) |
-| P8 | Required-role MFA enrollment | `POST /api/auth/mfa/enroll/required` and `.../required/confirm` (`MfaService.EnrollRequiredAsync`, `ConfirmEnrollRequiredAsync`); only a valid `MfaPending` session for a role requiring MFA and an account without MFA is accepted | implemented (US-19), see [`IDN-02_TOTP_MFA.md`](./IDN-02_TOTP_MFA.md) |
+| P8 | Required-role MFA enrollment | `POST /api/auth/mfa/enroll/required` and `.../required/confirm` (`MfaService.EnrollRequiredAsync`, `ConfirmEnrollRequiredAsync`); only a valid `MfaPending` session for a role requiring MFA and an account without MFA is accepted. Drawn together with P5 in the Team 1 diagram | implemented (US-19), see [`IDN-02_TOTP_MFA.md`](./IDN-02_TOTP_MFA.md) |
 | P3 | Session check | `SessionCheckMiddleware` on every non-anonymous endpoint; `SessionManager.ValidateAsync` validates session/account status and enforces US-32 for `Active` sessions | implemented; see F11 and F27-F29 |
 | P4 | Logout and revoke | `POST /api/auth/logout` (`LogoutService`), `ISessionManager.RevokeAllForUser`, `RevokeSession`, `ListForUser` (`SessionManager`) | logout implemented, see [`IDN-02_LOGOUT.md`](./IDN-02_LOGOUT.md). Revoke all, revoke one and list are implemented; IDN-07 exposes list and revoke one as `GET /api/auth/sessions` and `DELETE /api/auth/sessions/{handle}` |
-| P6 | Dev migrate and seed | `DevelopmentDatabase.ApplyIdentityMigrationsAsync`, `DevelopmentAccountSeeder.SeedDevelopmentAccountsAsync` at API startup | implemented, Development only, see [`DEVELOPMENT.md`](../../DEVELOPMENT.md) |
+| P6 | Dev migrate and seed | `DevelopmentDatabase.ApplyIdentityMigrationsAsync`, `DevelopmentAccountSeeder.SeedDevelopmentAccountsAsync` at API startup. Not drawn in the Team 1 diagram | implemented, Development only, see [`DEVELOPMENT.md`](../../DEVELOPMENT.md) |
 | P7 | CSRF token and check | `GET /api/auth/csrf` (`AuthController.Csrf`), `CsrfProtectionMiddleware` right after routing, before every session check, Access and rate limiting | implemented, see [`IDN-02_CSRF.md`](./IDN-02_CSRF.md) |
 
 Process numbers follow the team work plan (P5 is listed after P2 only for layout).
@@ -145,7 +230,7 @@ Process numbers follow the team work plan (P5 is listed after P2 only for layout
 |-|-|-|-|
 | D1 | `identity.accounts` (`PlatformIdentityDbContext`, entity `UserAccount`) | `id`, `email` (unique, lower-case), `status` (`Active`, `Blocked`, `Archived`), `role` (`Student`, `Teacher`, `Administrator`), `password_hash` (BCrypt, nullable), `failed_login_count`, `lockout_end` (IDN-05). MFA data is in D6, not here | implemented. Read and written by login (F6, `EfCredentialStore`, the writes touch only `failed_login_count` and `lockout_end`), written by the seeder (P6) and IDN-01 registration (F20). Migrations `InitialIdentity`, `AddAccountPasswordHash`, `AddAccountRole`, `AddAccountLockout` |
 | D2 | `identity.sessions` (entity `Session`) | `id`, `user_id` (FK to D1, cascade), `token_hash` (SHA-256, unique, never the token), `session_handle` (public, unique), `auth_level` (`MfaPending` or `Active`), `created_at`, `expires_at`, `last_activity_at`, `revoked_at` (concurrency token). Revoked/expired are lifecycle outcomes, not `AuthLevel` values | implemented (migration `AddSessions`), accessed through `ISessionStore` and `SessionManager` |
-| D3 | `audit.audit_events` (Audit module, AUD-01) | event type, outcome, actor kind and id, resource, correlation ID, server UTC time, `reasonCode` and other catalog details | Login, logout and MFA refusals: `IdentityAuditProducer` through `ITrustedAuditWriter`. MFA enabled and MFA verified: `ITransactionalAuditWriter` in the same transaction as D6 and D2. US-32 writes `auth.session.revoked` with service actor, account resource and `revocationCause=mfa_policy` after persisting the session revocation; no session identifier is recorded. IDN-03 status changes and IDN-05 unlock: `ITransactionalAuditWriter`, in the same transaction as D1 and D2 |
+| D3 | `audit.audit_events` (Audit module, AUD-01; drawn only in the shared diagram, the Team 1 diagram shows the Audit module E6 instead) | event type, outcome, actor kind and id, resource, correlation ID, server UTC time, `reasonCode` and other catalog details | Login, logout and MFA refusals: `IdentityAuditProducer` through `ITrustedAuditWriter`. MFA enabled and MFA verified: `ITransactionalAuditWriter` in the same transaction as D6 and D2. US-32 writes `auth.session.revoked` with service actor, account resource and `revocationCause=mfa_policy` after persisting the session revocation; no session identifier is recorded. IDN-03 status changes and IDN-05 unlock: `ITransactionalAuditWriter`, in the same transaction as D1 and D2 |
 | D4 | (removed) | `InMemoryAccountRepository` no longer exists | IDN-03 writes to D1 |
 | D6 | `identity.mfa_credentials` (entity `MfaCredentials`) | `user_id` (PK, FK to D1, cascade), `mfa_enabled`, `totp_secret_ciphertext` and `totp_secret_key_version` (Data Protection), `pending_totp_secret_ciphertext`, `pending_totp_secret_key_version`, `pending_enrollment_expires_at`, `last_totp_time_step`, `mfa_failed_attempts`, `mfa_locked_until` | implemented (US-17, US-18), accessed through `IMfaCredentialsStore` (`EfMfaCredentialsStore`) |
 | D7 | Protected local filesystem (`Identity:DataProtection:KeysPath`) | ASP.NET Core Data Protection key ring, encrypted at rest with the certificate at `Identity:DataProtection:CertificatePath`; outside the repository and backed up with the database | implemented (US-22); used by MFA secret protection and antiforgery |
@@ -166,9 +251,9 @@ Process numbers follow the team work plan (P5 is listed after P2 only for layout
 | F10 | P2 -> D2 | In the same transaction as F7 and the F13 record, the `MfaPending` session (only one that is not revoked or expired) is revoked and a new `Active` session with a new token and handle is stored with the configured Active absolute lifetime (IDN-11, session fixation protection), or the pending session is revoked at the threshold or while the second factor is locked | `IMfaUnitOfWork.TryReplaceWithActiveSessionAsync`, `ISessionStore.RevokeByTokenAsync` | `identity.sessions` | implemented |
 | F11 | P3 <-> D2 | Lookup by token hash on every request. Missing, unknown, revoked, expired, inactive (configured activity timeout; 45 minutes by default, 5 for `MfaPending`) or an account that is not `Active` means `401`. An inactivity timeout detected before absolute expiry is lazily revoked; absolute expiry leaves `revoked_at` unset. For `MfaPending`, both deadlines are five minutes by default, so absolute expiry takes precedence. `last_activity_at` is updated for a valid session | `ISessionManager.ValidateAsync` (`SessionManager`) | `identity.sessions` | implemented |
 | F12 | P4 <-> D2 | Logout revokes the session of the cookie. Revoke all and revoke one set `revoked_at`. List returns public handles of `Active` sessions only that are within the activity timeout (an `MfaPending` session gives no access; an inactive one is left out but not revoked) | `ISessionStore.RevokeByTokenAsync` (logout), `ISessionManager.RevokeAllForUser`, `RevokeSession`, `ListForUser` | `identity.sessions` | implemented; list and revoke one also over HTTP (IDN-07, `SessionController`) |
-| F13 | P1, P2, P4, P5, P8 -> D3 | `auth.login` (Success, Failure with `reasonCode`), `auth.logout`, `auth.mfa.enrollment.started` (Success, Failure with `invalid_password` or `account_locked`), `auth.mfa.enabled` (Success, Failure with `reasonCode`) and `auth.mfa.verified` (Success, Failure with `reasonCode`, Denied with `attempt_limit`). `session.rotated` (IDN-11, Team 09) with the trigger `login` (session of the incoming cookie revoked at login) or `reauth_for_sensitive_change` (MFA turned on), without token, hash or handle. Never e-mail, password, hash, token, TOTP secret, URI or code. Correlation ID from the server (`CorrelationMiddleware`, also in `HttpContext.TraceIdentifier`) | `IdentityAuditProducer` -> `ITrustedAuditWriter`; MFA enabled and verified through `ITransactionalAuditWriter` (no record, no commit, `503`) | `audit.audit_events` | implemented. Logout of an unknown or already revoked session writes no event. A login whose record fails revokes the new session and answers `503` |
+| F13 | P1, P2, P4, P5, P8 -> E6 (D3) | `auth.login` (Success, Failure with `reasonCode`), `auth.logout`, `auth.mfa.enrollment.started` (Success, Failure with `invalid_password` or `account_locked`), `auth.mfa.enabled` (Success, Failure with `reasonCode`) and `auth.mfa.verified` (Success, Failure with `reasonCode`, Denied with `attempt_limit`). `session.rotated` (IDN-11, Team 09) with the trigger `login` (session of the incoming cookie revoked at login) or `reauth_for_sensitive_change` (MFA turned on), without token, hash or handle. Never e-mail, password, hash, token, TOTP secret, URI or code. Correlation ID from the server (`CorrelationMiddleware`, also in `HttpContext.TraceIdentifier`) | `IdentityAuditProducer` -> `ITrustedAuditWriter`; MFA enabled and verified through `ITransactionalAuditWriter` (no record, no commit, `503`) | `audit.audit_events` | implemented. Logout of an unknown or already revoked session writes no event. A login whose record fails revokes the new session and answers `503` |
 | F14 | E1 - E2 | QR code scanned with the phone, 6-digit code typed back. Outside the server | none | none | not a server flow |
-| F15 | P3 -> E3 | `CallerIdentity`: `IsAuthenticated`, `UserId`, `Level`, `CurrentSessionHandle`. Never token, hash or cookie | `IIdentityContext.Current` (`SessionIdentityContext`, reads the result of the middleware) | none | implemented |
+| F15 | P3 -> E7, E3 | `CallerIdentity`: `IsAuthenticated`, `UserId`, `Level`, `CurrentSessionHandle`. Never token, hash or cookie | `IIdentityContext.Current` (`SessionIdentityContext`, reads the result of the middleware) | none | implemented |
 | F16 | E3 -> P4 | Revoke all sessions of a user when IDN-03 blocks or archives the account. Revoke one and list reserved for IDN-07 | `ISessionManager.RevokeAllForUser` (`SessionManager`) | `identity.sessions` | implemented, called by `ChangeAccountStatus` |
 | F17 | E4 -> P6 | Connection string and seed password from `.env` or user-secrets. Not in the repository | `Seed:DevelopmentPassword`, `ConnectionStrings:Identity` | none | implemented, Development only |
 | F18 | P6 -> D1 | Pending migrations applied. Four accounts upserted (administrator, student, teacher, blocked student), BCrypt hash set only if missing | `ApplyIdentityMigrationsAsync`, `SeedDevelopmentAccountsAsync` | `identity.accounts`, creates `identity.sessions` | implemented. Outside Development, seeding returns `NotDevelopment` and migrations return `false`; neither touches the database |
@@ -182,9 +267,10 @@ Process numbers follow the team work plan (P5 is listed after P2 only for layout
 | F26 | P8 <-> D2 | Require the caller's unexpired, unrevoked `MfaPending` session and recheck/lock it with the account in the enrollment transaction. It remains pending after confirmation | `IMfaUnitOfWork.TryLockActiveSessionAsync` with expected level `MfaPending` | `identity.sessions` | implemented |
 | F27 | P3 <-> D1, D6 | For a valid session, read account status, role and MFA-enabled state. Reject a non-`Active` account. For an `Active` session, apply `IMfaPolicy` to the current role and MFA state; `MfaPending` sessions are not revoked by US-32. Outside Development, configure `RequiredForRoles` explicitly; an empty list is valid as `Identity__Mfa__RequiredForRoles=` or `[]`. An indexed empty entry such as `Identity__Mfa__RequiredForRoles__0=` is rejected as an unknown role (see [ADR-US-19](./ADR-US-19-mfa-role-policy.md)) | `SessionManager.ValidateAsync`, `IMfaPolicy` | `identity.accounts`, `identity.mfa_credentials`, validated configuration | implemented (US-32) |
 | F28 | P3 -> D2 | If an `Active` session belongs to a role that requires MFA but has no MFA enabled, persist its revocation and refuse the request with `401`. Revocation is persisted before audit is attempted | `SessionManager.ValidateAsync` | `identity.sessions` | implemented (US-32) |
-| F29 | P3 -> D3 | After F28, write `auth.session.revoked` (`Success`) with service actor, target account and `revocationCause=mfa_policy`; do not include the session id, handle, token or hash | `IdentityAuditProducer.SessionRevokedByMfaPolicyAsync` -> `ITrustedAuditWriter` | `audit.audit_events` | implemented (US-32) |
+| F29 | P3 -> E6 (D3) | After F28, write `auth.session.revoked` (`Success`) with service actor, target account and `revocationCause=mfa_policy`; do not include the session id, handle, token or hash | `IdentityAuditProducer.SessionRevokedByMfaPolicyAsync` -> `ITrustedAuditWriter` | `audit.audit_events` | implemented (US-32) |
 | F30 | P2, P5, P8, P7 <-> D7 | ASP.NET Core Data Protection uses the local key ring to protect and unprotect TOTP secrets and antiforgery tokens. Key material is encrypted at rest with the configured certificate; outside Development, startup requires both paths (US-22) | `ITotpSecretProtector`, ASP.NET Core Data Protection / `IAntiforgery` | `Identity:DataProtection:KeysPath`, certificate at `Identity:DataProtection:CertificatePath` | implemented |
-| F31 | E1 <-> E5; E5 -> P2, P5, P8 | IDN-05's `identity-mfa-verify` per-client policy covers `mfa/verify`, `mfa/enroll/confirm` and `mfa/enroll/required/confirm`. Requests within quota reach the handlers; over-quota requests receive `429` before `MfaService` and do not increment the per-account MFA failure counter | `[EnableRateLimiting(RateLimitPolicies.MfaVerify)]` on `AuthController` actions | none | implemented; owned by IDN-05 |
+| F31 | E1 <-> E5; E5 -> P1, P2, P5, P8 | IDN-05's per-client policies, keyed by the connection IP: `identity-login` covers `login`; `identity-mfa-verify` covers `mfa/verify`, `mfa/enroll/confirm` and `mfa/enroll/required/confirm`. Requests within quota reach the handlers; over-quota requests receive `429` before `LoginService` or `MfaService`, the password or code is not checked and the per-account counters do not change. The throttled audit record is written by IDN-05 | `[EnableRateLimiting(RateLimitPolicies.Login)]`, `[EnableRateLimiting(RateLimitPolicies.MfaVerify)]` on `AuthController` actions | none | implemented; owned by IDN-05 (Team 4) |
+| F32 | P1, P5 -> E8 -> D2 | Team 1 diagram only (the shared diagram describes it inside F1, F3 and F9). At login, `AuthController` asks `IPreviousSessionRetirement` to revoke the session of the incoming cookie before the new cookie is written (F1, F9). After an optional enrollment is confirmed, `MfaService` asks `ISensitiveChangeSessionRotation` to replace the session in the same transaction (F3). The raw session tokens cross (at login the incoming and the new token; at rotation the current token, the new one comes back), with the account id, the correlation ID and, for rotation, our `DbTransaction`. This is why E8 is inside TB3. E8 writes `identity.sessions` and its own `session.rotated` record (without token, hash or handle) | `IPreviousSessionRetirement`, `ISensitiveChangeSessionRotation` | `identity.sessions` | implemented; owned by IDN-11 (Team 09) |
 
 ## Session states and contracts
 
@@ -222,8 +308,8 @@ These flows use the following contracts; raw session tokens and token hashes nev
 | ID | Boundary | Crossed by | Rule |
 |-|-|-|-|
 | TB1 | Internet / browser and server | F1 to F5, F21, F24, F31 | Everything from E1 is untrusted and validated on the server. The cookie carries only an opaque random token. Hiding screens in the UI is not a control; the IDN-05 rate limit is an API-boundary control. |
-| TB2 | Server and persistent stores / memory / log | F6 to F13, F18 to F20, F23, F25-F30 | Only the Identity module touches `identity.accounts`, `identity.sessions` and `identity.mfa_credentials`. Other modules go through contracts (F15, F16). Data Protection keys are stored in the configured protected local key-ring directory. Secrets come from the local `.env`, user-secrets or environment, never from code. |
-| TB3 | Identity module and other modules (logical, in-process) | F15, F16 | Contracts only. `IIdentityContext` never exposes passwords, raw tokens, token hashes or cookie values; it may expose the public session handle. `ISessionManager` does not decide who may call it, the caller checks permission first. |
+| TB2 | Server and persistent stores / memory / log | F6 to F12, F18 to F20, F23, F25-F28, F30, F32. In the shared diagram also F13, F19 and F29, which it draws into D3 | Only the Identity module touches `identity.accounts`, `identity.sessions` and `identity.mfa_credentials`. Other modules go through contracts (F15, F16). Data Protection keys are stored in the configured protected local key-ring directory. Secrets come from the local `.env`, user-secrets or environment, never from code. |
+| TB3 | Identity module and other modules (logical, in-process) | Team 1 diagram: F13, F15, F29. Shared diagram, where TB3 surrounds only the Team 1 processes: also F16, F19 and F20 | Inside: Team 1 and the Identity features of other teams (E3, E5, E8), which share the `identity` schema and internal contracts such as `ISessionManager`; `ISessionManager` does not decide who may call it, the caller checks permission first. Outside: the Audit module (E6) and Access and the other modules (E7). They get only contracts: `IIdentityContext` never exposes passwords, raw tokens, token hashes or cookie values (it may expose the public session handle), and audit events carry no e-mail, password, hash, token, TOTP secret or code. The shared diagram is older and draws E3 outside TB3, so F16 crosses TB3 there; the rule is the same, only E3 is placed differently. |
 | TB4 | Development and every other environment | F17, F18 | Migrations and seeding run only when `IsDevelopment()`. Outside Development, seeding returns `NotDevelopment` and migrations return `false` without database access. The seed password is never in the repository. Without a connection string or password the seed is skipped. |
 
 The phone (E2) is outside all boundaries. The TOTP secret leaves the server once per enrollment, in F3 or F24, over HTTPS, and the QR code is drawn locally in the browser (no third-party service).
@@ -263,7 +349,7 @@ The phone (E2) is outside all boundaries. The TOTP secret leaves the server once
 | Data | Where it travels | Handling |
 |-|-|-|
 | Password | F1 only | HTTPS only, BCrypt check (work factor 12, SHA-384 pre-hash), never logged or stored in plain text. Seed password only in `.env` or user-secrets (F17) |
-| Session token | cookie, F1, F4, F5 | Generated with a cryptographically secure generator. Only its SHA-256 hash is stored in D2. Never in a response body, `IIdentityContext` or logs |
+| Session token | cookie, F1, F4, F5, F32 | Generated with a cryptographically secure generator. Only its SHA-256 hash is stored in D2. Never in a response body, `IIdentityContext` or logs. Passed in process only to IDN-11 (E8, inside TB3) for retirement and rotation |
 | `SessionHandle` | F12, F15, F16 | Public identifier, not a secret, safe to list and to put in the `auth.logout` audit event |
 | Password hash | D1, F6 | Read only inside `CredentialVerifier`, never written by login, never returned, never logged |
 | `failed_login_count`, `lockout_end` | D1, F6 | Not secret, but they reveal account state. Never returned to E1 and never put in an audit event, which carries only the account id and the detail `account locked` |
