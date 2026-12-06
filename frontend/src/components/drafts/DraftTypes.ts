@@ -46,6 +46,7 @@ export function isLabType(value: unknown): value is LabType {
 }
 
 export type CreateDraftData = {
+  labId?: string
   title: string
   goal: string
   type: LabType

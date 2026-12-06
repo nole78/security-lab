@@ -12,16 +12,17 @@ Backend side of the same component: [AUT-authoring](../AUT-authoring.md).
 
 - **Processes and user scenarios:**
   - A signed-in author opens the drafts page (`/drafts`), which shows a loading state, then the list of drafts or a message when there are none.
-  - The author opens the creation form, enters a title (required, at most 120 characters), a goal (optional, at most 2000) and a laboratory type, and submits. While the request runs the button is disabled. On success the form closes and the list is loaded again from the source. On failure the message is shown and the entered values stay in the form.
+  - The author opens the creation form, searches for and selects an existing laboratory in server mode, enters a title (required, at most 120 characters), a goal (optional, at most 2000) and a laboratory type, and submits. While the request runs the button is disabled. On success the form closes and the list is loaded again from the source. On failure the message is shown and the entered values stay in the form.
   - The author opens a draft from the list and sees its title, goal and type.
   - Editing an existing draft is a separate screen and is not part of this document.
 - **Contracts with other modules:**
   - `useAuth().request` (shared session request in `AuthContext`): sends the session cookie (`same-origin`) and signs the user out on `401`. All server calls of this component go through it.
   - `ProtectedRoute`: the `/drafts` route is mounted inside it. This is a convenience for the user, not a security control.
   - `DraftTypes.ts`: the only place for draft types, length limits, lab types and labels. The limits (120 and 2000) match `LabContent` in the authoring module ([AUT-authoring](../AUT-authoring.md)).
-  - Authoring API (backend): the frontend expects `GET /api/authoring/drafts` returning `{ drafts: [...] }` and `POST /api/authoring/drafts` with `{ title, goal, type }` returning `201` and the draft. The shape of a draft follows `DraftResponse`. These two routes are described in `src/api/drafts.ts` and are the agreed integration point.
+  - LAB search (backend): `searchLabs` uses `GET /api/laboratories/search` to show the caller's available laboratories. The selected ID is the existing `Laboratory.Id`; the server checks authorization again.
+  - Authoring API (backend): `GET /api/authoring/drafts` returns `{ drafts: [...] }`; `POST /api/authoring/drafts` accepts `{ labId, title, goal, type }` and returns `201` with a `DraftResponse`. The server assigns the draft ID, owner and status. The HTTP gateway is `src/api/httpDraftsGateway.ts`.
 - **Implementation status:**
-  - Implemented and tested: drafts page, creation form with client-side validation and asynchronous submit, draft list with readable labels, draft details, loading and error states with retry, data access layer with two interchangeable sources, protected route.
+  - Implemented and tested: drafts page, creation form with client-side validation and asynchronous submit, LAB search and selection for server creates, draft list with readable labels, draft details, loading and error states with retry, data access layer with two interchangeable sources, protected route.
   - Source of data is one build-time switch (`VITE_DRAFTS_API`): **server** (`createHttpDraftsGateway`) or **demo** (`createLocalDraftsGateway`, in memory, clearly marked on the page). The default is demo.
   - See "Remaining limitations" for what depends on the backend.
 
@@ -37,8 +38,10 @@ flowchart TD
   Hook --> Gw[["DraftsGateway: list, create"]]
   Gw --> Http["HttpDraftsGateway (api/drafts.ts)"]
   Gw --> Local["LocalDraftsGateway (demo, in memory)"]
-  Http --> Req["useAuth().request: cookie, 401 handling"]
+  Http --> Req["useAuth().request: cookie, CSRF, 401 handling"]
   Req --> Api["Authoring API: GET and POST /api/authoring/drafts"]
+  Page --> LabSearch["searchLabs: GET /api/laboratories/search"]
+  LabSearch --> LAB["LAB: caller-accessible laboratories"]
   Form --> Types["DraftTypes.ts: types, limits, labels"]
   List --> Types
 ```
@@ -57,14 +60,17 @@ flowchart TD
 ```mermaid
 flowchart LR
   subgraph B["Untrusted zone: browser"]
-    U[Author] -->|title, goal, type| P1((Client-side check))
+    U[Author] -->|search and select existing lab| P0((LAB picker))
+    P0 -->|GET /api/laboratories/search| L[LAB search]
+    L -->|available labs| P0
+    U -->|title, goal, type| P1((Client-side check))
     P1 -->|rejected: message| U
     P1 -->|accepted: trimmed data| P2((Create via gateway))
     P2 -->|loaded list| D1[(Page state)]
     D1 --> P3((Render list and details))
     P3 --> U
   end
-  P2 -->|POST: title, goal, type, session cookie| S
+  P2 -->|POST: labId, title, goal, type, session cookie and CSRF| S
   subgraph S["Application zone: server"]
     A["Authoring API: authenticate, authorize, validate again, assign ID, status and owner"]
     DB[(Drafts)]
@@ -74,7 +80,7 @@ flowchart LR
   P2 -->|GET list after create| A
 ```
 
-Everything from the browser is untrusted. The client sends only the three fields chosen by the user. ID, status and owner are assigned by the server, and the response is reduced to the fields the screen shows (for example the owner id is not kept). In demo mode the same flow runs against in-memory state and nothing leaves the browser.
+Everything from the browser is untrusted. In server mode the selected `labId` and the three content fields are sent; the server verifies that the laboratory exists and the author may use it. Draft ID, status and owner are assigned by the server, and the response is reduced to the fields the screen shows (for example the owner ID is not kept). In demo mode no LAB or Authoring request is sent and the local gateway keeps drafts only in page memory.
 
 ## Security requirements
 
@@ -84,12 +90,13 @@ Everything from the browser is untrusted. The client sends only the three fields
 - **Input validation and sensitive data:**
   - Title is trimmed and required, at most 120 characters. Goal is trimmed, at most 2000. Type comes from a fixed list. These checks help the user and do not replace server validation (AUT-03).
   - The form uses `noValidate`, so the application's accessible error message is always shown instead of the browser's own.
-  - The request body is built field by field (`title`, `goal`, `type`). ID, status and owner are never sent.
+  - The request body is built field by field (`labId`, `title`, `goal`, `type`). The selected laboratory comes from LAB search; draft ID, status and owner are never sent.
   - Responses are validated before use: unknown lab types or statuses, missing ids and wrong JSON are rejected as an unexpected response.
   - Text is rendered through React, never as HTML, so a title such as `<script>` is shown as plain text (SEC-05). The data model has no secrets or evaluator keys (AUT-04).
   - Accessibility (OPS-07): labelled fields, hint and error linked with `aria-describedby`, errors in `role="alert"`, busy state on the submit button, unique accessible name for every Open button.
 - **Negative scenarios (covered by tests):**
   - Empty title and title with only spaces: nothing is sent and the error is shown.
+  - Server mode cannot submit until a currently displayed laboratory is selected; an ID that disappears from search results is cleared.
   - `401`, `403`, `422` on create: the message is shown, the form stays open with the entered values, the list is not reloaded.
   - An unknown error shows a general message without technical details.
   - Double click: the button is disabled and only one request is sent.
@@ -100,15 +107,15 @@ Everything from the browser is untrusted. The client sends only the three fields
 
 ## Remaining limitations
 
-- The authoring API on the current main exposes template list and copy-template routes. The list and create routes for drafts that this component expects are not exposed there yet. The server mode of the page depends on them. Until they exist, the default is the demo mode, and the server mode shows the load error with retry.
-- Status names in `DraftTypes.ts` (`Draft`, `InReview`, `Published`, `Archived`) must match `DraftStatus` in the authoring module. A response with another name is rejected.
-- Creating a draft sends a cookie-authenticated `POST`. When CSRF protection is added to the platform, the token must be sent by the shared request, which is the single place to change.
-- Opening a draft shows the data returned by the list. There is no separate read request, pagination or editing in this component.
+- Creating a draft requires an existing LAB `Laboratory.Id`; LAB search supplies options and Authoring rechecks access. The browser test verifies the request body contract, while backend `AuthoringHttpTests` cover the HTTP endpoint and authorization.
+- Status names in `DraftTypes.ts` (`Draft`, `InReview`) follow `DraftStatus` in the authoring module. A response with another status is rejected.
+- Creating a draft sends a cookie-authenticated `POST` with the shared CSRF request. CSRF retry behavior is covered in `httpDraftsGatewayCsrf.test.ts`.
+- Opening a draft shows the data returned by the list. This page does not paginate; editing uses the separate `EditTaskForm` flow.
 - Demo mode keeps drafts only in the memory of the open page, so they disappear on reload. The page says so.
 
 ## Evidence of work
 
-- **Changed files / commit / pull request:** branch `feature/AUT-01-drafts-api`. Files: `frontend/src/api/drafts.ts`, `frontend/src/api/localDraftsGateway.ts`, `frontend/src/components/drafts/` (`useDrafts.ts`, `CreateDraftForm.tsx`, `DraftTypes.ts`), `frontend/src/pages/DraftsPage.tsx`, `frontend/src/pages/DraftsRoute.tsx`, the route in `frontend/src/App.tsx`, tests, `frontend/README.md`. Pull request: https://github.com/owlCoder/security-lab/pull/277.
+- **Changed files / commit / pull request:** branch `feature/AUT-01-drafts-api`. Files include `frontend/src/api/httpDraftsGateway.ts`, `frontend/src/api/localDraftsGateway.ts`, `frontend/src/components/drafts/` (`useDrafts.ts`, `CreateDraftForm.tsx`, `DraftTypes.ts`), `frontend/src/pages/DraftsPage.tsx`, `frontend/src/pages/DraftsRoute.tsx`, tests and `frontend/README.md`. Pull request: https://github.com/owlCoder/security-lab/pull/277.
 - **Run instructions:** [AUT-01 frontend KT2 demonstration](AUT-01-frontend-KT2-DEMO.md) and `frontend/README.md`.
-- **Tests and results:** 68 test cases for this component: data access layer 24, demo gateway 4, form 12, page 16, route and source selection 3, demo mode 4, list 5. The whole frontend run: 26 test files, 241 tests, all passed. `npm run build` passes. Date of the run: [add date].
-- **Next steps:** connect the server mode to the real draft routes when the authoring API exposes them and confirm the status names; add a separate read and an edit flow; send the CSRF token once the platform requires it; remove the demo mode and its development-only route.
+- **Tests and results:** on 2026-12-06, `npm test` passed (70 files, 1014 tests) and `npm run build` passed, including `tsc --noEmit`. The focused AUT-01 suite passed 60 tests across six files; see the KT2 demonstration guide for commands.
+- **Next steps:** keep the frontend request contract aligned with Authoring and LAB as those modules evolve; the server remains authoritative for laboratory access, draft ownership and content validation.

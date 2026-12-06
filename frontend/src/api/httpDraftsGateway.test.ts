@@ -24,7 +24,7 @@ const expectedDraft = {
 }
 
 const invalidResponseMessage = 'Server je vratio neočekivan odgovor za nacrte.'
-const newDraft = { title: 'Pristup nastavnika', goal: 'Provera prava pristupa', type: 'AccessControl' } as const
+const newDraft = { labId: serverDraft.labId, title: 'Pristup nastavnika', goal: 'Provera prava pristupa', type: 'AccessControl' } as const
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -45,7 +45,7 @@ describe('AUT-01 HTTP gateway za nacrte', () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(DRAFTS_PATH, { method: 'GET', cache: 'no-store', signal })
   })
 
-  it('pri kreiranju šalje samo naziv, cilj i tip, bez ID-a, statusa i vlasnika', async () => {
+  it('pri kreiranju šalje labId i izabrani sadržaj, bez ID-a nacrta, statusa i vlasnika', async () => {
     const request = vi.fn().mockResolvedValue(jsonResponse(serverDraft, 201))
 
     const result = await createHttpDraftsGateway(request).create(newDraft)
@@ -56,6 +56,18 @@ describe('AUT-01 HTTP gateway za nacrte', () => {
     expect(init.method).toBe('POST')
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
     expect(JSON.parse(init.body)).toEqual(newDraft)
+  })
+
+  it('ne šalje zahtev za kreiranje bez izabranog labId', async () => {
+    const request = vi.fn()
+
+    await expect(createHttpDraftsGateway(request).create({
+      title: 'Pristup nastavnika', goal: 'Provera prava pristupa', type: 'AccessControl',
+    })).resolves.toEqual({
+      ok: false,
+      failure: { status: 400, message: 'Izaberite laboratoriju za nacrt.' },
+    })
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('prosleđuje kolačić sesije i odjavljuje korisnika na 401 preko zajedničkog zahteva', async () => {

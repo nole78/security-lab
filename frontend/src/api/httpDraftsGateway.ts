@@ -9,8 +9,8 @@ import { settle } from './settle'
 // AUT-01: pozivi ka serveru za nacrte zadataka.
 // Ugovor koji se očekuje od servera (oblik nacrta prati DraftResponse iz authoring modula):
 //   GET  /api/authoring/drafts  -> 200 { drafts: DraftResponse[] }
-//   POST /api/authoring/drafts  telo { title, goal, type } -> 201 DraftResponse
-// ID, status i vlasnika dodeljuje server. Klijent ih nikad ne šalje.
+//   POST /api/authoring/drafts  telo { labId, title, goal, type } -> 201 DraftResponse
+// Server proverava labId i dodeljuje ID nacrta, status i vlasnika.
 export const DRAFTS_PATH = '/api/authoring/drafts'
 
 export type DraftsRequest = AuthContextValue['request']
@@ -43,12 +43,17 @@ export function createHttpDraftsGateway(request: DraftsRequest): DraftsGateway {
     },
 
     async create(data, signal) {
+      const labId = data.labId?.trim()
+      if (!labId) {
+        return fail({ status: 400, message: 'Izaberite laboratoriju za nacrt.' })
+      }
+
       const sent = await send(request, {
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         // Samo polja koja bira korisnik; ID, status i vlasnika dodeljuje server.
-        body: JSON.stringify({ title: data.title, goal: data.goal, type: data.type }),
+        body: JSON.stringify({ labId, title: data.title, goal: data.goal, type: data.type }),
         signal,
       })
       if (!sent.ok) return sent

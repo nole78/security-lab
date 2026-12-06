@@ -16,7 +16,12 @@ const serverDraft = {
   correlationId: 'abc',
 }
 
-const newDraft = { title: 'Pristup nastavnika', goal: '', type: 'AccessControl' } as const
+const newDraft = {
+  labId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
+  title: 'Pristup nastavnika',
+  goal: '',
+  type: 'AccessControl',
+} as const
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })

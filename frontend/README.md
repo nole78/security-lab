@@ -23,7 +23,7 @@ Prijava u aplikaciji uvek ide na pravi backend (`/api/auth/me`, kolačić), pa s
 
 Stranica `/drafts` (lista nacrta i forma za kreiranje) ima dva režima. Izbor je jedan build-time prekidač, a kod stranice se ne menja.
 
-- **Demo (podrazumevano):** `npm run dev`. Nacrti žive samo u memoriji otvorene stranice, ništa se ne šalje serveru, a stranica to stalno prikazuje. Ruta postoji samo u razvojnom režimu, ne i u produkcionom buildu.
-- **Server:** `VITE_DRAFTS_API=true npm run dev` (PowerShell: `$env:VITE_DRAFTS_API = "true"; npm run dev`). Stranica koristi `GET` i `POST` na `/api/authoring/drafts` preko zajedničkog zahteva sesije (kolačić; `401` odjavljuje korisnika), a posle kreiranja ponovo učitava listu. Ovaj režim zahteva da backend izlaže te rute (ugovor je opisan u `src/api/drafts.ts`).
+- **Demo (podrazumevano):** `npm run dev`. Nacrti žive samo u memoriji otvorene stranice, ništa se ne šalje serveru, a stranica to stalno prikazuje. Ruta postoji u razvojnom režimu.
+- **Server:** `VITE_DRAFTS_API=true npm run dev` (PowerShell: `$env:VITE_DRAFTS_API = "true"; npm run dev`). Stranica koristi `GET` i `POST` na `/api/authoring/drafts` preko zajedničkog zahteva sesije (kolačić; `401` odjavljuje korisnika), a posle kreiranja ponovo učitava listu. Forma pretražuje `/api/laboratories/search` i zahteva izbor postojeće laboratorije; `POST` šalje `{ labId, title, goal, type }`. API ugovor je opisan u `src/api/httpDraftsGateway.ts`.
 
-Pozivi ka serveru su samo u `src/api/drafts.ts`, a izbor izvora u `src/pages/DraftsRoute.tsx`. Opis komponente, arhitektura i tok podataka: `docs/components/AUT-01 AUT-06/AUT-01-frontend.md`.
+Izbor izvora je u `src/pages/DraftsRoute.tsx`, a pozivi za nacrte u `src/api/httpDraftsGateway.ts`. Opis komponente, arhitektura i tok podataka: `docs/components/AUT-01 AUT-06/AUT-01-frontend.md`.

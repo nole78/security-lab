@@ -22,14 +22,14 @@ npm test
 Scenario groups (each can be run alone):
 
 ```powershell
-npx vitest run src/api/drafts.test.ts
+npx vitest run src/api/httpDraftsGateway.test.ts src/api/httpDraftsGatewayCsrf.test.ts
 npx vitest run src/components/drafts/CreateDraftForm.test.tsx
 npx vitest run src/__tests__/DraftsPage.test.tsx
 npx vitest run src/__tests__/DraftsPageDemo.test.tsx
 npx vitest run src/__tests__/DraftsRoute.test.tsx
 ```
 
-- **Data access layer:** the request goes through the shared session request, the body has only `title`, `goal`, `type`, `401`, `403`, `400`, `422`, `409`, `503` and network failures become local messages without reading the server text, malformed lists and drafts are rejected.
+- **Data access layer:** the create request goes through the shared session request with `{ labId, title, goal, type }`; ID, owner and status are server-assigned. `401`, `403`, `400`, `422`, `409`, `503` and network failures become local messages without reading server text, and malformed lists/drafts are rejected.
 - **Form and page:** validation, disabled button while sending, one request on double click, `401`, `403`, `422` keep the entered values, list reloads after create, load error with retry.
 - **Demo and source selection:** the demo notice stays visible and never claims that a draft was saved, no request is sent in demo mode, `VITE_DRAFTS_API=true` loads and creates through the shared request and reloads the list.
 
@@ -46,30 +46,19 @@ npm run dev
 4. Open the draft. Its title, goal and type are shown.
 5. Reload the page. The list is empty again, which the notice announces.
 
-Server mode (requires the draft routes on the backend):
+Server mode (requires a signed-in author and an existing laboratory that the author may use):
 
 ```powershell
 $env:VITE_DRAFTS_API = "true"
 npm run dev
 ```
 
-The page then has no demo notice, loads the list with `GET /api/authoring/drafts` and creates drafts with `POST` on the same path using the session cookie. If the routes are not exposed by the running API, the page shows the load error and a retry button.
+The page then has no demo notice. Open the create form, search for a laboratory and select one before submitting. The picker uses `GET /api/laboratories/search`; the page loads the list with `GET /api/authoring/drafts` and creates drafts with `POST /api/authoring/drafts` using `{ labId, title, goal, type }`, the session cookie and CSRF token. Authoring checks the selected laboratory and the caller's rights again. If LAB search or Authoring is unavailable, the page shows an error rather than submitting without a laboratory.
 
 ## Evidence of this check
 
-| Group | Passed | Failed | Skipped |
-| --- | ---: | ---: | ---: |
-| Data access layer (`drafts.test.ts`) | 24 | 0 | 0 |
-| Demo gateway | 4 | 0 | 0 |
-| Form | 12 | 0 | 0 |
-| Page | 16 | 0 | 0 |
-| Route and source selection | 3 | 0 | 0 |
-| Demo mode | 4 | 0 | 0 |
-| List | 5 | 0 | 0 |
-| **Whole frontend (26 files)** | **241** | **0** | **0** |
-
-`npm run build` passes. Date of the check: [add date]. A new GitHub run must be confirmed on the pull request.
+On 2026-12-06, `npm test` passed: 70 test files, 1014 tests, 0 failed. `npm run build` passed, including `tsc --noEmit`. The focused AUT-01 suite passed 60 tests across six files. GitHub CI for the pull request must also be green before merging.
 
 ## For the individual defence
 
-Show `src/api/drafts.ts` (`createHttpDraftsGateway`, `toDraft`, error mapping), `src/components/drafts/useDrafts.ts` (load, create, refetch, double-submit guard), `src/components/drafts/CreateDraftForm.tsx` (clears the fields only after success), `src/pages/DraftsRoute.tsx` (the single place where the source is chosen) and the tests listed above. Be ready to explain why the page depends on an interface, why the client does not send ID and status, why server texts are not displayed, and what depends on the backend routes.
+Show `src/api/httpDraftsGateway.ts` (create/list contract and error mapping), `src/components/drafts/useDrafts.ts` (load, create, refetch, double-submit guard), `src/components/drafts/CreateDraftForm.tsx` (LAB search, selection and form validation), `src/pages/DraftsRoute.tsx` (the single place where the source is chosen) and the tests listed above. Be ready to explain why the client selects an existing LAB ID but never chooses the draft ID, owner or status, how Authoring rechecks access, why server texts are not displayed, and how the demo differs from the server mode.

@@ -48,8 +48,13 @@ describe('AUT-01 DraftsRoute: izbor izvora podataka', () => {
     expect(request).toHaveBeenCalledWith('/api/authoring/drafts', expect.objectContaining({ method: 'GET' }))
   })
 
-  it('sa VITE_DRAFTS_API=true kreira nacrt sa tri polja i ponovo učitava listu', async () => {
+  it('sa VITE_DRAFTS_API=true bira postojeći laboratorij, kreira nacrt i ponovo učitava listu', async () => {
     vi.stubEnv('VITE_DRAFTS_API', 'true')
+    const labId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      items: [{ id: labId, title: 'Lab jedan', status: 'Draft', createdAt: '2026-01-01T00:00:00Z' }],
+      truncated: false,
+    })))
     let stored: unknown[] = []
     request.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
@@ -67,6 +72,8 @@ describe('AUT-01 DraftsRoute: izbor izvora podataka', () => {
     await screen.findByText(/nemate nijedan nacrt/i)
 
     fireEvent.click(screen.getByRole('button', { name: 'Novi nacrt' }))
+    await screen.findByRole('option', { name: 'Lab jedan' })
+    fireEvent.change(screen.getByLabelText('Laboratorija'), { target: { value: labId } })
     fireEvent.change(screen.getByLabelText('Naziv'), { target: { value: 'Nov nacrt' } })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Kreiraj nacrt' }))
@@ -79,7 +86,7 @@ describe('AUT-01 DraftsRoute: izbor izvora podataka', () => {
     const gets = calls.filter(([, init]) => init?.method === 'GET')
     expect(posts).toHaveLength(1)
     expect(JSON.parse(String(posts[0][1].body))).toEqual({
-      title: 'Nov nacrt', goal: '', type: 'AccessControl',
+      labId, title: 'Nov nacrt', goal: '', type: 'AccessControl',
     })
     expect(gets).toHaveLength(2)
   })

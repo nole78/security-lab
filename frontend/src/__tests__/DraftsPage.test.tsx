@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import DraftsPage from '../pages/DraftsPage'
 import { fail, succeed } from '../api/draftsResult'
@@ -7,6 +7,16 @@ import type { CreateDraftData, Draft } from '../components/drafts/DraftTypes'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+})
+
+const labId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    items: [{ id: labId, title: 'Lab jedan', status: 'Draft', createdAt: '2026-01-01T00:00:00Z' }],
+    truncated: false,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
 })
 
 function draft(id: string, title: string, extra: Partial<Draft> = {}): Draft {
@@ -33,8 +43,14 @@ async function renderLoaded(gateway = fakeGateway()) {
   return gateway
 }
 
-function fillTitle(title: string, goal = '') {
+async function selectLab() {
+  await screen.findByRole('option', { name: 'Lab jedan' })
+  fireEvent.change(screen.getByLabelText('Laboratorija'), { target: { value: labId } })
+}
+
+async function fillTitle(title: string, goal = '') {
   fireEvent.click(screen.getByRole('button', { name: 'Novi nacrt' }))
+  if (screen.queryByLabelText('Laboratorija')) await selectLab()
   fireEvent.change(screen.getByLabelText('Naziv'), { target: { value: title } })
   if (goal) fireEvent.change(screen.getByLabelText('Cilj zadatka'), { target: { value: goal } })
 }
@@ -80,12 +96,12 @@ describe('AUT-01 DraftsPage', () => {
   it('kreira nacrt na serveru, ponovo učitava listu i zatvara formu', async () => {
     const gateway = await renderLoaded()
 
-    fillTitle('Moj prvi nacrt', 'Testiranje sistema')
+    await fillTitle('Moj prvi nacrt', 'Testiranje sistema')
     await submitForm()
 
     expect(await screen.findByText('Moj prvi nacrt')).not.toBeNull()
     expect(gateway.create).toHaveBeenCalledExactlyOnceWith({
-      title: 'Moj prvi nacrt', goal: 'Testiranje sistema', type: 'AccessControl',
+      labId, title: 'Moj prvi nacrt', goal: 'Testiranje sistema', type: 'AccessControl',
     })
     expect(gateway.list).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('heading', { name: 'Novi nacrt zadatka' })).toBeNull()
@@ -95,6 +111,7 @@ describe('AUT-01 DraftsPage', () => {
     const gateway = await renderLoaded()
 
     fireEvent.click(screen.getByRole('button', { name: 'Novi nacrt' }))
+    await selectLab()
     await submitForm()
 
     expect(screen.getByRole('alert').textContent).toContain('Unesite naziv')
@@ -109,7 +126,7 @@ describe('AUT-01 DraftsPage', () => {
     const gateway = await renderLoaded()
     gateway.create.mockResolvedValue(fail({ status, message }))
 
-    fillTitle('Moj nacrt', 'Moj cilj')
+    await fillTitle('Moj nacrt', 'Moj cilj')
     await submitForm()
 
     expect((await screen.findByRole('alert')).textContent).toBe(message)
@@ -124,7 +141,7 @@ describe('AUT-01 DraftsPage', () => {
     const gateway = await renderLoaded()
     gateway.create.mockResolvedValueOnce(fail({ status: 403, message: 'Nemate pravo da radite sa nacrtima zadataka.' }))
 
-    fillTitle('Moj nacrt')
+    await fillTitle('Moj nacrt')
     await submitForm()
     expect(await screen.findByRole('alert')).not.toBeNull()
 
@@ -139,7 +156,7 @@ describe('AUT-01 DraftsPage', () => {
     let finish!: (result: DraftsResult<Draft>) => void
     gateway.create.mockImplementation(() => new Promise<DraftsResult<Draft>>(resolve => { finish = resolve }))
 
-    fillTitle('Moj nacrt')
+    await fillTitle('Moj nacrt')
     await submitForm()
 
     const busy = screen.getByRole('button', { name: 'Kreiranje…' }) as HTMLButtonElement

@@ -71,6 +71,7 @@ export default function DraftsPage({ gateway }: Props) {
           onCreate={handleCreate}
           submitting={creating}
           error={createError}
+          requiresLabId={gateway.persistsOnServer}
         />
       )}
 
